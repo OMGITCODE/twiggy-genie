@@ -1,13 +1,48 @@
 import { describe, expect, it } from "vitest";
 import { isClearYes } from "@/lib/genie/consent";
 
-describe("isClearYes", () => {
-  it.each(["yes", "Yes!", "haan", "Haan ji", "ok place it", "confirm", "go ahead", "yes please", "theek hai, kar do"])(
-    "accepts %s",
-    (t) => expect(isClearYes(t)).toBe(true),
-  );
-  it.each(["yes but make it two", "no", "wait", "yes, swap the paneer", "what is the total?", "hmm", "nahi", "", "yes add a coke too"])(
-    "rejects %s",
-    (t) => expect(isClearYes(t)).toBe(false),
-  );
+describe("isClearYes: the whole reply must be an approval", () => {
+  it.each([
+    "Yes",
+    "Confirm",
+    "Go ahead",
+    "Haan",
+    "Kar do",
+    "Yes, place the order",
+    "Yes, I confirm the higher amount. Place it.",
+    "yes please",
+    "Haan ji",
+    "ok place it",
+    "theek hai, kar do",
+    "Yes!",
+    "Okay, go ahead.",
+  ])("accepts %s", (t) => expect(isClearYes(t)).toBe(true));
+
+  it.each([
+    // conditional or partial approvals
+    "Yes, only one.",
+    "Okay, tomorrow.",
+    "Sure, after 8 pm.",
+    "Yes, if delivery is free.",
+    "yes but make it two",
+    // edits
+    "Yes, make it 2.",
+    "Haan, lekin quantity badal do.",
+    "yes, swap the paneer",
+    "yes add a coke too",
+    // hesitation, refusal, questions
+    "Yes, actually wait.",
+    "No, cancel it.",
+    "no",
+    "wait",
+    "nahi",
+    "hmm",
+    "what is the total?",
+    "yes?",
+    "please",
+    "",
+    // numbers always need a new preview
+    "yes 2",
+    "ok ₹500 is fine",
+  ])("rejects %s", (t) => expect(isClearYes(t)).toBe(false));
 });

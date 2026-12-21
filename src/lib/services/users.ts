@@ -5,7 +5,7 @@ import bcrypt from "bcryptjs";
 import { and, count, eq, gt } from "drizzle-orm";
 import { z } from "zod";
 import type { DB, Queryable } from "@/db/client";
-import { profiles, users } from "@/db/schema";
+import { carts, orderConfirmations, profiles, users } from "@/db/schema";
 import { DIETS, normalizeAllergens } from "@/lib/domain/diet";
 import { canonicalCity, CITY_CENTRES } from "@/lib/domain/eta";
 import { AppError } from "@/lib/errors";
@@ -125,11 +125,41 @@ export async function getProfile(db: Queryable, userId: string) {
 }
 export type UserProfile = Awaited<ReturnType<typeof getProfile>>;
 
-/** Only the logged-in website user can change their profile (never an MCP tool). */
-export async function updateProfile(db: DB, userId: string, p: ProfileInput): Promise<void> {
+/**
+ * Only the logged-in website user can change their profile (never an MCP tool).
+ *
+ * If anything that a preview showed or relied on changes (address, city, diet,
+ * allergies, budget), every open preview and ₹2,000 challenge of this user is
+ * cancelled and the cart version goes up, so an old confirmation_id gets
+ * CART_CHANGED and the user must see a fresh preview with the new details.
+ * Lock order is the same as checkout (cart row first), so a profile edit and a
+ * place_order can't interleave.
+ */
+export async function updateProfile(db: DB, userId: string, p: ProfileInput): Promise<{ invalidated_previews: number }> {
   const row = profileRow(userId, p);
-  await db
-    .update(profiles)
-    .set({ ...row, updatedAt: new Date() })
-    .where(eq(profiles.userId, userId));
+  return db.transaction(async (tx) => {
+    const [cart] = await tx.select().from(carts).where(eq(carts.userId, userId)).for("update");
+    const [before] = await tx.select().from(profiles).where(eq(profiles.userId, userId)).for("update");
+    await tx
+      .update(profiles)
+      .set({ ...row, updatedAt: new Date() })
+      .where(eq(profiles.userId, userId));
+
+    const relevantChange =
+      !before ||
+      before.address !== row.address ||
+      before.city !== row.city ||
+      before.diet !== row.diet ||
+      before.defaultBudget !== row.defaultBudget ||
+      [...before.allergens].sort().join() !== [...row.allergens].sort().join();
+    if (!cart || !relevantChange) return { invalidated_previews: 0 };
+
+    const cancelled = await tx
+      .update(orderConfirmations)
+      .set({ status: "superseded", challengeId: null, challengeExpiresAt: null })
+      .where(and(eq(orderConfirmations.userId, userId), eq(orderConfirmations.status, "active")))
+      .returning({ id: orderConfirmations.id });
+    await tx.update(carts).set({ version: cart.version + 1, updatedAt: new Date() }).where(eq(carts.id, cart.id));
+    return { invalidated_previews: cancelled.length };
+  });
 }

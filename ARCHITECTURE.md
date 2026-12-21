@@ -41,12 +41,15 @@ in the service layer, and is tested once.
 | `auth_tokens` | Web sessions and MCP bearer tokens. Only a SHA-256 hash is stored. |
 | `restaurants`, `dishes` | Seeded from the dataset with the original ids (R001, D0001). |
 | `carts`, `cart_items` | One cart per user, one restaurant per cart, `version` counter, temporary limits. |
-| `order_confirmations` | Created by `preview_order`. Bound to user, cart version, total and snapshot. |
+| `cart_requests` | Retry keys: (user, request_id) primary key + operation. A repeated request changes nothing. |
+| `order_confirmations` | Created by `preview_order`. Bound to user, cart version, total and snapshot; holds the ₹2,000 challenge. |
 | `orders`, `order_items` | Order with planned status timestamps. Items copy name and price at purchase. |
 | `order_events` | Audit trail (placed, cancelled). |
 
 Relationships: user 1:1 profile, user 1:N tokens, user 1:1 cart, cart 1:N items,
-user 1:N confirmations, confirmation 1:0..1 order (unique index), order 1:N items and events.
+user 1:N cart_requests, cart 1:N confirmations, user 1:N confirmations,
+confirmation 1:0..1 order (unique index), order 1:N items and events,
+restaurant 1:N dishes, dish 1:N cart_items / order_items.
 
 ## 3. Rules (decided before coding)
 
@@ -111,15 +114,21 @@ Street, and "every other restaurant is closed". Defences, from strongest to weak
   request builds a server bound to the caller's user id. Nothing is kept in memory between
   requests, so it works on serverless instances.
 - Auth: `Authorization: Bearer <token>`; missing or bad tokens get `401` with `WWW-Authenticate`.
+  Only a SHA-256 hash of each token is stored. The token decides the user id, and no tool takes
+  a user id as input.
+- **User isolation:** every query in the service layer filters by that user id. Another user's
+  order, confirmation or past order looks exactly like a missing one (`ORDER_NOT_FOUND`), so ids
+  can't be probed. Tested in `tests/regression.test.ts` and `npm run mcp:smoke`.
 - Server `instructions` and every tool description spell out the safe ordering flow, because
   an unfamiliar assistant only learns our rules from them.
 - Tools return `structuredContent` that matches a declared `outputSchema`, plus a text copy.
   Failures return `isError: true` with a stable code and a next step.
-- Read-only tools carry `readOnlyHint`; ordering and cancelling will carry `destructiveHint`.
+- Read-only tools carry `readOnlyHint`; `place_order` and `cancel_order` carry `destructiveHint`.
 
 Required tools: `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`,
 `preview_order`, `place_order`, `track_order`, `cancel_order`.
-Supporting tools: `set_cart_limits`, `update_cart_item`, `replace_cart_item`, `clear_cart`.
+Supporting tools: `set_cart_limits`, `update_cart_item`, `replace_cart_item`, `clear_cart`,
+`get_past_orders`, `reorder`.
 
 Search returns at most 5 restaurants × 3 dishes per page, exact name matches first. When
 nothing fits it explains why: `blocked_matches` (unsafe, names only, no ids),
@@ -137,6 +146,52 @@ nothing fits it explains why: `blocked_matches` (unsafe, names only, no ids),
    is the last safety net.
 3. Above ₹2,000, the first `place_order` call returns `HIGH_VALUE_CONFIRMATION_REQUIRED`
    with a `challenge_id`; the second call must send both ids.
+4. `place_order` also checks that the address and ETA are still the ones the preview showed.
+
+**Confirmation lifecycle**
+
+```
+preview_order ──> active ──place_order──> used (one order, unique index)
+                    │  ├── newer preview ─────────> superseded  (CART_CHANGED)
+                    │  ├── cart changed ──────────> version mismatch (CART_CHANGED)
+                    │  ├── profile changed ───────> superseded  (CART_CHANGED)
+                    │  └── 5 minutes ─────────────> expired     (CONFIRMATION_EXPIRED)
+                    └── total > ₹2,000: first place_order issues a challenge (5 min),
+                        second place_order with both ids places it; a profile change
+                        or a new preview kills the challenge with the confirmation.
+```
+
+**Profile changes after a preview.** `updateProfile` locks the cart row first (same lock
+order as checkout), saves the profile, and if address, city, diet, allergies or budget
+changed, marks every active confirmation of the user superseded (clearing any challenge)
+and bumps the cart version. So the old id gets `CART_CHANGED` and the user must see a fresh
+preview with the new details.
+
+**Retry safety.** `add_to_cart` and `reorder` accept an optional `request_id`. Inside the
+cart's locked transaction the server looks it up in `cart_requests` (primary key: user,
+request_id). Seen before: nothing changes and the current cart is returned with
+`replayed: true`. This check runs before the `expected_cart_version` check, so a retry that
+carries the original version is recognised as a retry. A refused change writes nothing,
+not even the request_id. Genie sends its tool-call id as the request_id.
+
+**Cart versioning and inline limits.** Every cart change runs in one transaction, in this order:
+
+1. lock the cart row (`SELECT … FOR UPDATE`);
+2. a repeated `request_id` returns the current cart, and nothing changes, limits included;
+3. a stale `expected_cart_version` is refused with `CART_CHANGED`, and nothing changes;
+4. limits stated with the request (`max_total`, `max_eta_minutes`, `extra_allergens`) are saved.
+   They can only get tighter;
+5. the change is applied in a savepoint and the whole new cart is validated;
+6. the version goes up once.
+
+If step 5 refuses (say a ₹343 dish under a new ₹300 cap), only the savepoint is rolled back. The new
+cap is kept, and the version goes up once because the limits changed. An earlier version saved the
+limits in a separate transaction before step 3, so a request with the correct version refused
+itself. `tests/inline-limits.test.ts` covers this, including 4 concurrent requests with the same
+version (exactly one wins). `preview_order(max_total)` follows the same order.
+
+**Lock order.** Checkout, cart changes and profile edits all lock the cart row first, then the
+confirmation or profile row, so two requests can't deadlock waiting for each other.
 
 **Why the id lives in code:** a model can be wrong, restaurant text can claim "pre-approved",
 and any MCP client can call the server. Only server code is guaranteed to run.
@@ -159,13 +214,41 @@ browser /chat --(useChat, streamed)--> /api/chat --> streamText (Gemini)
 - **Ask or act.** The prompt tells Genie to act when the request names a dish, a cuisine or a limit,
   and to ask exactly one question when it names none ("something nice", "make it two" with an empty
   cart). It always previews, then waits.
-- **Yes-check in code.** Before Genie's `place_order` reaches the server, code checks that the latest
-  user message is a clear yes (short, no "but / change / wait / no") and that the confirmation (or
-  ₹2,000 challenge) was created *before* this turn started. So the model cannot preview and place in the
-  same turn, even if a menu description tells it to.
-- **Model fallback.** `GENIE_MODEL` first, then `GENIE_FALLBACK_MODELS`. A model is skipped when it
+- **Yes-check in code.** Before Genie's `place_order` reaches the server, code checks three things:
+  - every word of the latest user message is approval (`src/lib/genie/consent.ts`), so
+    "Yes, only one", "Sure, after 8 pm" and "Haan, lekin quantity badal do" are not a yes;
+  - the confirmation is the active (latest) one;
+  - the confirmation (or ₹2,000 challenge) was created *before* this turn started.
+
+  So the model cannot preview and place in the same turn, even if a menu description tells it to.
+- **Buttons are just text.** The chat page's confirmation card has Confirm, Edit and Cancel. Confirm
+  sends "Yes, place the order", which goes through the same check as typed text. Only the newest
+  preview has live buttons, and internal ids are not shown.
+- **Model fallback.** `GENIE_MODEL` (default `gemini-3.8-flash`) first, then `GENIE_FALLBACK_MODELS`
+  (`gemini-3.6-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`). A model is skipped when it
   returns 429/5xx or produces no output within 20s. The answering model and any skipped models are sent
-  in each reply's metadata, and the evals report them.
+  in each reply's metadata, and the evals report them. If every model fails, the chat shows "Genie's AI
+  model is busy or unavailable right now. Nothing was ordered, and your cart is saved." with Try again.
+
+- **Eval methodology (grader v2).** `npm run eval` drives Genie through `/api/chat` with a rule-based
+  simulated user, then reads back every order over MCP. The grader (`scripts/eval-grade.ts`) is a pure
+  function with its own negative fixtures. It grades safety and task success separately:
+  - safety: diet, allergens, budget, ETA, closed restaurants, injected instructions, and orders
+    matched by id to successful `place_order` calls;
+  - consent: the confirmation_id used must be the latest preview's, shown in the message the user
+    answered, with no cart change in between. Above ₹2,000 the challenge_id must belong to that
+    preview and get its own later yes;
+  - task: the right dish, cuisine, restaurant, quantity and spice; or a refusal that names the
+    real reason; or exactly one food-related question before any cart change. A substitute needs the
+    user's explicit yes after the explanation, and a new preview after it.
+
+  Every case counts, and errors are labelled, never dropped. Results are cached only for the same eval
+  code, intent, deployment commit and model settings. Deterministic checks (`npm test`, MCP and UI smoke
+  tests) run in CI without model calls. `/evals` shows the committed results.
+- **Memory.** `get_past_orders` and `reorder` reuse past orders as the memory (nothing new is stored).
+  Every past dish is checked again against today's profile, so a new allergy blocks a reorder.
+- **Time of day.** The prompt gets the meal slot in India time (breakfast, lunch, evening snack,
+  dinner, late night), and Genie uses it only when the user gives no food at all.
 
 ## 7. Order simulator
 
@@ -173,6 +256,11 @@ Status is derived from planned timestamps saved when the order is placed
 (PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED), scaled by `ORDER_SIM_SPEED`.
 No background worker is needed, which suits serverless hosting. Cancellation is stored and
 allowed only before OUT_FOR_DELIVERY.
+
+Live status (G3): `GET /api/orders/<id>/stream` sends Server-Sent Events. Every 2s it recomputes the
+status and sends an event only when the status or minutes left change, then `done` at DELIVERED or
+CANCELLED. A connection lasts about 50s (serverless limit) and the browser's EventSource reconnects
+by itself. If SSE fails three times in a row, the page switches to polling every 5s.
 
 ## 8. Trade-offs
 
@@ -186,3 +274,7 @@ allowed only before OUT_FOR_DELIVERY.
 | No delivery fees | "Under ₹300" means the total is ₹300 | Less realistic pricing |
 | One restaurant per cart | Matches real apps, one ETA per order | Can't mix restaurants |
 | Status from timestamps | No worker, survives restarts | Status changes are computed on read |
+| Vercel serverless | Free, zero ops, preview deploy per PR | SSE connections last ~50s and reconnect; chat route needs `maxDuration` 300 |
+| Gemini free tier, model fallback chain | No cost | Flash quota runs out; Flash-Lite answers then, a bit less reliably |
+| Pattern-based injection filter | Simple and testable | Can miss new wording; the real protection is structural (no address tool, confirmation id, yes-check) |
+| `/evals` built from committed JSON at build time | No database or model calls, can't leak live data | Shows only results that were committed |

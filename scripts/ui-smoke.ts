@@ -1,0 +1,166 @@
+/**
+ * Browser smoke test of the website (Playwright, headless Chromium):
+ *   sign up -> log out -> log in -> chat page -> send a message -> a reply renders,
+ *   the tool card shows, the cart panel refreshes after the tool result, and the
+ *   page throws no runtime errors. Then: dish cards and the confirmation card
+ *   render (no internal ids visible), Confirm sends a clear yes, a model outage
+ *   shows a friendly message with Try again, and the phone layout works.
+ *
+ * The Genie reply is MOCKED (a canned /api/chat stream in the real streaming
+ * format), so the test needs no Gemini key, costs nothing and is repeatable.
+ *
+ *   npm run ui:smoke [-- baseUrl]        (default http://localhost:3000)
+ *
+ * Playwright is a pinned dev dependency. First time on a new machine:
+ *   npx playwright install chromium
+ */
+import { chromium, type Page } from "playwright";
+
+const BASE = (process.argv.find((a) => a.startsWith("http")) ?? "http://localhost:3000").replace(/\/$/, "");
+
+const stream = (chunks: object[]) => chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join("") + "data: [DONE]\n\n";
+const tool = (id: string, toolName: string, input: object, output: object) => [
+  { type: "tool-input-available", toolCallId: id, toolName, input, dynamic: true },
+  { type: "tool-output-available", toolCallId: id, dynamic: true, output },
+];
+const text = (id: string, t: string) => [{ type: "text-start", id }, { type: "text-delta", id, delta: t }, { type: "text-end", id }];
+const turn = (...steps: object[][]) =>
+  stream([
+    { type: "start", messageMetadata: { model: "mock" } },
+    ...steps.flatMap((s) => [{ type: "start-step" }, ...s, { type: "finish-step" }]),
+    { type: "finish", messageMetadata: { model: "mock", latencyMs: 1 } },
+  ]);
+
+/** Turn 1: one view_cart tool call, then a text reply. */
+const viewCartTurn = () =>
+  turn(
+    tool("call_mock_1", "view_cart", {}, { cart_version: 0, restaurant: null, items: [], total: 0, eta_minutes: null, warnings: [] }),
+    text("t1", "Mocked Genie reply: your cart is empty. What would you like to eat?"),
+  );
+
+/** Turn 2: a search (dish cards) and a preview (confirmation card). */
+const dish = { dish_id: "D0008", name: "Masala Dosa (Regular)", price: 286, veg_type: "veg", jain_friendly: false, spice_level: 2, allergens: [], prep_minutes: 30, eta_minutes: 38, rating: 4.5 };
+const previewTurn = () =>
+  turn(
+    tool("call_mock_2", "search_restaurants", { query: "dosa" }, { results: [{ restaurant_id: "R001", name: "Dosa Corner", top_dishes: [dish] }], message: "1 match" }),
+    tool("call_mock_3", "preview_order", {}, {
+      confirmation_id: "cf_mockSecret1", cart_version: 2, restaurant_id: "R001", restaurant_name: "Dosa Corner",
+      items: [{ dish_id: "D0008", name: "Masala Dosa (Regular)", unit_price: 286, quantity: 1 }], total: 286, eta_minutes: 38,
+      delivery_address: "Bengaluru city centre", over_default_budget: false, requires_second_confirmation: false, warnings: [],
+      message_for_user: "Please confirm", next_step: "wait",
+    }),
+    text("t2", "Mocked preview: shall I place it?"),
+  );
+
+/** Turn 3: the model is down; the server sends an error chunk with a friendly text. */
+const outageTurn = () =>
+  stream([
+    { type: "start" },
+    { type: "error", errorText: "Genie's AI model is busy or unavailable right now. Nothing was ordered, and your cart is saved. Please try again in a minute." },
+  ]);
+
+async function signUpAndLogIn(page: Page) {
+  const email = `smoke-${Date.now()}@example.com`;
+  const password = "smoke-test-123";
+  await page.goto(`${BASE}/signup`);
+  await page.getByPlaceholder("Name").fill("Smoke Test");
+  await page.getByPlaceholder("Email").fill(email);
+  await page.getByPlaceholder("Password (8+ characters)").fill(password);
+  await page.getByRole("button", { name: "Sign up" }).click();
+  await page.waitForURL("**/profile", { timeout: 15_000 });
+  console.log("ok  sign up -> profile page");
+
+  await page.request.post(`${BASE}/api/auth/logout`);
+  await page.goto(`${BASE}/login`);
+  await page.getByPlaceholder("Email").fill(email);
+  await page.getByPlaceholder("Password").fill(password);
+  await page.getByRole("button", { name: /log in/i }).click();
+  await page.waitForURL("**/profile", { timeout: 15_000 });
+  console.log("ok  log out -> log in");
+}
+
+async function main() {
+  const browser = await chromium.launch();
+  const page = await browser.newPage();
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  const fail = (msg: string) => {
+    throw new Error(`UI smoke failed: ${msg}`);
+  };
+  try {
+    await signUpAndLogIn(page);
+
+    await page.goto(`${BASE}/chat`);
+    await page.getByRole("heading", { name: "Your cart" }).waitFor({ timeout: 15_000 });
+    const input = page.getByPlaceholder(/vegetarian dinner/);
+    if (!(await input.isVisible())) fail("chat input missing");
+    if (!(await page.getByRole("button", { name: /spicy under ₹300/ }).isVisible())) fail("suggestion chips missing");
+    console.log("ok  chat page: input, suggestions and cart panel");
+
+    // Mock Genie: a different canned turn per request. Record what the page sends.
+    const turns = [viewCartTurn, previewTurn, outageTurn];
+    const sent: string[] = [];
+    await page.route("**/api/chat", (route) => {
+      const body = route.request().postDataJSON() as { messages: { parts: { type: string; text?: string }[] }[] };
+      sent.push(body.messages.at(-1)?.parts.find((p) => p.type === "text")?.text ?? "");
+      const next = turns[Math.min(sent.length - 1, turns.length - 1)];
+      return route.fulfill({ status: 200, headers: { "content-type": "text/event-stream", "x-vercel-ai-ui-message-stream": "v1" }, body: next() });
+    });
+    let cartCalls = 0;
+    page.on("request", (r) => {
+      if (r.url().endsWith("/api/me/cart")) cartCalls++;
+    });
+    await input.fill("hi Genie");
+    await page.getByRole("button", { name: "Send" }).click();
+    await page.getByText("Mocked Genie reply").waitFor({ timeout: 15_000 });
+    if (!(await page.getByText("view_cart").isVisible())) fail("tool card not shown");
+    await page.waitForTimeout(1500);
+    if (cartCalls === 0) fail("cart panel did not refresh after the tool result");
+    console.log(`ok  mocked chat reply rendered, tool card shown, cart refreshed (${cartCalls} call(s))`);
+
+    await input.fill("a dosa please");
+    await page.getByRole("button", { name: "Send" }).click();
+    await page.getByLabel("order confirmation").waitFor({ timeout: 15_000 });
+    if (!(await page.getByLabel("dish options").getByText("Masala Dosa (Regular)").isVisible())) fail("dish card not shown");
+    if (await page.getByText("cf_mockSecret1").isVisible()) fail("internal confirmation id visible");
+    const confirm = page.getByRole("button", { name: "Confirm", exact: true });
+    if (!(await page.getByRole("button", { name: "Edit" }).isVisible()) || !(await page.getByRole("button", { name: "Cancel" }).isVisible())) fail("Edit/Cancel missing");
+    console.log("ok  dish card and confirmation card (Confirm / Edit / Cancel), no internal ids visible");
+
+    await confirm.focus(); // keyboard: Enter on the focused button
+    await page.keyboard.press("Enter");
+    // Next.js has its own (empty) role=alert route announcer, so pick ours by its text.
+    const alert = page.getByRole("alert").filter({ hasText: "Nothing was ordered" });
+    await alert.waitFor({ timeout: 15_000 });
+    if (sent[2] !== "Yes, place the order") fail(`Confirm sent "${sent[2]}"`);
+    const alertText = await alert.innerText();
+    if (!/busy or unavailable/.test(alertText) || !(await page.getByRole("button", { name: "Try again" }).isVisible())) fail(`outage message or Try again missing: "${alertText}"`);
+    console.log("ok  Confirm (keyboard) sends a clear yes; a model outage shows a friendly message with Try again");
+
+    if (!(await page.getByRole("heading", { name: "Your cart" }).isVisible())) fail("page broke after sending a message");
+    if (errors.length) fail(`browser errors: ${errors.join(" | ")}`);
+    console.log("ok  no browser runtime errors");
+    await page.screenshot({ path: process.env.SMOKE_SCREENSHOT ?? "/tmp/ui-smoke.png", fullPage: true });
+
+    // Phone layout: the cart folds into a one-line summary that opens the panel.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.reload();
+    const toggle = page.getByRole("button", { name: /show cart/i });
+    await toggle.waitFor({ timeout: 15_000 });
+    if (await page.getByRole("heading", { name: "Your cart" }).isVisible()) fail("cart panel should be folded on a phone");
+    await toggle.click();
+    if (!(await page.getByRole("heading", { name: "Your cart" }).isVisible())) fail("cart panel did not open on a phone");
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    if (overflow > 1) fail(`page scrolls sideways on a phone (${overflow}px)`);
+    console.log("ok  phone layout: cart summary opens the panel, no sideways scrolling");
+    if (errors.length) fail(`browser errors: ${errors.join(" | ")}`);
+    console.log("UI smoke passed");
+  } finally {
+    await browser.close();
+  }
+}
+
+main().catch((err) => {
+  console.error(err.message ?? err);
+  process.exit(1);
+});

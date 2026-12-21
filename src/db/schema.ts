@@ -144,6 +144,25 @@ export const carts = pgTable(
   (t) => [check("carts_max_total_positive", sql`${t.maxTotal} IS NULL OR ${t.maxTotal} > 0`)],
 );
 
+/**
+ * Retry safety for cart changes. A client may send request_id with add_to_cart
+ * or reorder; the first call with that id changes the cart and is recorded
+ * here, a retry with the same id changes nothing. Checked inside the cart's
+ * locked transaction, and the primary key stops two racing inserts.
+ */
+export const cartRequests = pgTable(
+  "cart_requests",
+  {
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    requestId: text("request_id").notNull(),
+    operation: text("operation").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.requestId] })],
+);
+
 export const cartItems = pgTable(
   "cart_items",
   {

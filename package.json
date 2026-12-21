@@ -9,11 +9,13 @@
     "lint": "eslint",
     "db:generate": "drizzle-kit generate",
     "db:setup": "tsx scripts/seed.ts",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "next typegen && tsc --noEmit",
     "test": "vitest run",
     "vercel-build": "tsx scripts/seed.ts && next build",
     "mcp:smoke": "tsx scripts/mcp-smoke.ts",
-    "eval": "tsx scripts/eval.ts"
+    "eval": "tsx scripts/eval.ts",
+    "ui:smoke": "tsx scripts/ui-smoke.ts",
+    "test:report": "vitest run --reporter=default --reporter=json --outputFile=.vitest-report.json && tsx scripts/test-summary.mts"
   },
   "dependencies": {
     "@ai-sdk/google": "^4.0.147",
@@ -40,6 +42,7 @@
     "drizzle-kit": "^0.31.11",
     "eslint": "^10",
     "eslint-config-next": "16.5.3",
+    "playwright": "1.63.0",
     "tailwindcss": "4.3.3",
     "tsx": "^4.23.16",
     "typescript": "^5",

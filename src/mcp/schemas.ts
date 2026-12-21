@@ -31,6 +31,7 @@ export const appliedRulesSchema = z.object({
 });
 
 export const cartSchema = {
+  replayed: z.boolean().optional().describe("true when this request_id was already applied, so nothing changed this time"),
   cart_version: z.number().describe("Goes up on every change; pass it as expected_cart_version to avoid stale edits"),
   restaurant: z.object({ restaurant_id: z.string(), name: z.string(), is_open: z.boolean() }).nullable(),
   items: z.array(
@@ -87,5 +88,26 @@ export const orderSchema = {
   timeline: z.array(z.object({ status: z.string(), at: z.string(), reached: z.boolean() })),
   cancelled_at: z.string().nullable(),
   can_cancel: z.boolean(),
+  message: z.string().optional(),
+};
+
+const availability = {
+  orderable_now: z.boolean().describe("Checked against the user's CURRENT diet, allergies and open restaurants"),
+  reason: z.string().nullable().describe("Why it can't be ordered now, if it can't"),
+};
+
+export const pastOrdersSchema = {
+  orders: z.array(
+    z.object({
+      order_id: z.string(),
+      placed_at: z.string(),
+      status: z.string(),
+      restaurant_id: z.string(),
+      restaurant_name: z.string(),
+      total: z.number(),
+      items: z.array(z.object({ dish_id: z.string(), name: z.string(), quantity: z.number(), unit_price: z.number(), ...availability })),
+    }),
+  ),
+  favourites: z.array(z.object({ dish_id: z.string(), name: z.string(), times_ordered: z.number(), ...availability })),
   message: z.string().optional(),
 };

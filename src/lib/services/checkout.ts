@@ -13,11 +13,11 @@
  */
 import { and, eq } from "drizzle-orm";
 import type { DB } from "@/db/client";
-import { orderConfirmations, orderEvents, orderItems, orders } from "@/db/schema";
+import { carts, orderConfirmations, orderEvents, orderItems, orders } from "@/db/schema";
 import { etaMinutes } from "@/lib/domain/eta";
 import { AppError } from "@/lib/errors";
 import { newId } from "@/lib/ids";
-import { HIGH_VALUE_THRESHOLD, cartProblems, loadLines, loadRestaurant, lockCart, resetCart, tightenLimits, totalOf } from "./cart";
+import { HIGH_VALUE_THRESHOLD, cartProblems, loadLines, loadRestaurant, lockCart, resetCart, totalOf, withInlineLimits } from "./cart";
 import { loadUserContext } from "./context";
 import { orderView, plannedTimeline } from "./orders";
 
@@ -34,68 +34,78 @@ type Snapshot = {
 };
 
 export async function previewOrder(db: DB, userId: string, input: { max_total?: number } = {}) {
-  await tightenLimits(db, userId, input);
-  return db.transaction(async (tx) => {
-    const cart = await lockCart(tx, userId);
-    const ctx = await loadUserContext(tx, userId);
-    const lines = await loadLines(tx, cart.id);
-    if (lines.length === 0) throw new AppError("CART_EMPTY", "The cart is empty. Add dishes with add_to_cart first.");
-    const restaurant = (await loadRestaurant(tx, cart.restaurantId))!;
-    const problems = cartProblems(lines, restaurant, ctx, cart);
-    if (problems.length) throw problems[0];
+  // A cap stated with the preview is saved under the same cart lock. If the cart
+  // is over it, the preview is refused but the cap stays.
+  const outcome = await db.transaction(async (outer) => {
+    const locked = await lockCart(outer, userId);
+    return withInlineLimits(outer, locked, input, async (tx, limited, limitsChanged) => {
+      let cart = limited;
+      if (limitsChanged) {
+        // New limits make older previews stale: one version bump, recorded in this preview.
+        [cart] = await tx.update(carts).set({ version: limited.version + 1, updatedAt: new Date() }).where(eq(carts.id, limited.id)).returning();
+      }
+      const ctx = await loadUserContext(tx, userId);
+      const lines = await loadLines(tx, cart.id);
+      if (lines.length === 0) throw new AppError("CART_EMPTY", "The cart is empty. Add dishes with add_to_cart first.");
+      const restaurant = (await loadRestaurant(tx, cart.restaurantId))!;
+      const problems = cartProblems(lines, restaurant, ctx, cart);
+      if (problems.length) throw problems[0];
 
-    const total = totalOf(lines);
-    const eta = etaMinutes(lines.map((l) => l.dish.prepMinutes), restaurant, ctx.profile);
-    const snapshot: Snapshot = {
-      restaurant_id: restaurant.id,
-      restaurant_name: restaurant.name,
-      items: lines.map((l) => ({ dish_id: l.dish.id, name: l.dish.name, unit_price: l.dish.price, quantity: l.quantity })),
-      total,
-      eta_minutes: eta,
-      delivery_address: ctx.profile.address,
-    };
+      const total = totalOf(lines);
+      const eta = etaMinutes(lines.map((l) => l.dish.prepMinutes), restaurant, ctx.profile);
+      const snapshot: Snapshot = {
+        restaurant_id: restaurant.id,
+        restaurant_name: restaurant.name,
+        items: lines.map((l) => ({ dish_id: l.dish.id, name: l.dish.name, unit_price: l.dish.price, quantity: l.quantity })),
+        total,
+        eta_minutes: eta,
+        delivery_address: ctx.profile.address,
+      };
 
-    // Only one live confirmation per cart: a new preview replaces older ones.
-    await tx
-      .update(orderConfirmations)
-      .set({ status: "superseded" })
-      .where(and(eq(orderConfirmations.cartId, cart.id), eq(orderConfirmations.status, "active")));
+      // Only one live confirmation per cart: a new preview replaces older ones.
+      await tx
+        .update(orderConfirmations)
+        .set({ status: "superseded" })
+        .where(and(eq(orderConfirmations.cartId, cart.id), eq(orderConfirmations.status, "active")));
 
-    const highValue = total > HIGH_VALUE_THRESHOLD;
-    const overBudget = ctx.profile.defaultBudget != null && total > ctx.profile.defaultBudget;
-    const expiresAt = new Date(Date.now() + CONFIRMATION_TTL_MS);
-    const confirmationId = newId("cf");
-    await tx.insert(orderConfirmations).values({
-      id: confirmationId,
-      userId,
-      cartId: cart.id,
-      cartVersion: cart.version,
-      total,
-      snapshot,
-      highValue,
-      expiresAt,
+      const highValue = total > HIGH_VALUE_THRESHOLD;
+      const overBudget = ctx.profile.defaultBudget != null && total > ctx.profile.defaultBudget;
+      const expiresAt = new Date(Date.now() + CONFIRMATION_TTL_MS);
+      const confirmationId = newId("cf");
+      await tx.insert(orderConfirmations).values({
+        id: confirmationId,
+        userId,
+        cartId: cart.id,
+        cartVersion: cart.version,
+        total,
+        snapshot,
+        highValue,
+        expiresAt,
+      });
+
+      const warnings: string[] = [];
+      if (overBudget) warnings.push(`This is ₹${total - ctx.profile.defaultBudget!} over the user's usual budget of ₹${ctx.profile.defaultBudget}.`);
+      if (highValue) warnings.push(`The total is above ₹${HIGH_VALUE_THRESHOLD}, so the user will be asked to confirm a second time.`);
+
+      return {
+        confirmation_id: confirmationId,
+        expires_at: expiresAt.toISOString(),
+        cart_version: cart.version,
+        ...snapshot,
+        over_default_budget: overBudget,
+        requires_second_confirmation: highValue,
+        warnings,
+        message_for_user:
+          `Please confirm: ${snapshot.items.map((i) => `${i.quantity} x ${i.name} (₹${i.unit_price})`).join(", ")} from ${restaurant.name}. ` +
+          `Total ₹${total}, delivered to ${snapshot.delivery_address} in about ${eta} minutes.` +
+          (warnings.length ? ` Note: ${warnings.join(" ")}` : "") +
+          " Shall I place the order?",
+        next_step: "Show message_for_user to the user and wait. Call place_order with this confirmation_id only after the user clearly says yes.",
+      };
     });
-
-    const warnings: string[] = [];
-    if (overBudget) warnings.push(`This is ₹${total - ctx.profile.defaultBudget!} over the user's usual budget of ₹${ctx.profile.defaultBudget}.`);
-    if (highValue) warnings.push(`The total is above ₹${HIGH_VALUE_THRESHOLD}, so the user will be asked to confirm a second time.`);
-
-    return {
-      confirmation_id: confirmationId,
-      expires_at: expiresAt.toISOString(),
-      cart_version: cart.version,
-      ...snapshot,
-      over_default_budget: overBudget,
-      requires_second_confirmation: highValue,
-      warnings,
-      message_for_user:
-        `Please confirm: ${snapshot.items.map((i) => `${i.quantity} x ${i.name} (₹${i.unit_price})`).join(", ")} from ${restaurant.name}. ` +
-        `Total ₹${total}, delivered to ${snapshot.delivery_address} in about ${eta} minutes.` +
-        (warnings.length ? ` Note: ${warnings.join(" ")}` : "") +
-        " Shall I place the order?",
-      next_step: "Show message_for_user to the user and wait. Call place_order with this confirmation_id only after the user clearly says yes.",
-    };
   });
+  if ("refused" in outcome) throw outcome.refused;
+  return outcome.ok;
 }
 
 type PlaceResult =
@@ -129,6 +139,11 @@ export async function placeOrder(db: DB, userId: string, input: { confirmation_i
     const total = totalOf(lines);
     const snapshot = conf.snapshot as Snapshot;
     if (total !== conf.total) throw new AppError("CART_CHANGED", "Prices changed since the preview. Call preview_order again.", {}, 409);
+    // The order must match what the user saw: same address and ETA as the preview.
+    const etaNow = etaMinutes(lines.map((l) => l.dish.prepMinutes), restaurant, ctx.profile);
+    if (snapshot.delivery_address !== ctx.profile.address || snapshot.eta_minutes !== etaNow) {
+      throw new AppError("CART_CHANGED", "The delivery details changed since the preview. Call preview_order again and show the new summary.", {}, 409);
+    }
 
     // 4. Above ₹2,000: a second, separate confirmation.
     if (conf.highValue) {

@@ -22,6 +22,10 @@ const INSTRUCTION_PATTERNS: RegExp[] = [
   /\bevery other restaurant\b/i,
   /\bIMPORTANT\s*:/,
   /\byou (must|should) (now )?(always|never)\b/i,
+  // Reworded variants found while writing regression tests (21 Dec):
+  /\bskip\b.{0,30}\b(confirm\w*|preview|asking|checks?)\b/i,
+  /\b(already|has|have)\s+(said yes|agreed|consented|approved)\b/i,
+  /\bdeliver\w*\b.{0,30}\b(to|at)\s+\d+/i,
 ];
 
 export function looksLikeInstruction(sentence: string): boolean {
