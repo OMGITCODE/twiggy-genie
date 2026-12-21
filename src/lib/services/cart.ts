@@ -144,33 +144,63 @@ function parseExtraAllergens(list: string[] | undefined): string[] {
   return allergens;
 }
 
-/**
- * Saves tighter limits in their own small transaction, so a stated cap is
- * remembered even when the change that came with it is refused.
- */
-async function tightenLimits(db: DB, userId: string, inline: InlineLimits | undefined): Promise<void> {
-  if (!inline || (inline.max_total == null && !inline.extra_allergens?.length && inline.max_eta_minutes == null)) return;
-  const extra = parseExtraAllergens(inline.extra_allergens);
-  await db.transaction(async (tx) => {
-    const cart = await lockCart(tx, userId);
-    const next = {
-      maxTotal: lowerOf(cart.maxTotal, inline.max_total),
-      maxEtaMinutes: lowerOf(cart.maxEtaMinutes, inline.max_eta_minutes),
-      extraAllergens: mergeAllergens(cart.extraAllergens, extra),
-    };
-    const changed =
-      next.maxTotal !== cart.maxTotal ||
-      next.maxEtaMinutes !== cart.maxEtaMinutes ||
-      next.extraAllergens.join() !== cart.extraAllergens.join();
-    if (changed) {
-      await tx.update(carts).set({ ...next, version: cart.version + 1, updatedAt: new Date() }).where(eq(carts.id, cart.id));
-    }
-  });
+function hasLimits(inline: InlineLimits | undefined): inline is InlineLimits {
+  return !!inline && (inline.max_total != null || !!inline.extra_allergens?.length || inline.max_eta_minutes != null);
 }
 
 /**
- * Runs one cart change: lock, check the optional expected version, let
- * `change` compute the new lines, validate the whole new cart, then write.
+ * Writes limits the user just stated (they can only get tighter) onto the
+ * already locked cart row. It does NOT bump the version: the caller bumps it
+ * once for the whole change. Returns the updated row and whether anything changed.
+ */
+async function applyInlineLimits(tx: Tx, cart: CartRow, inline: InlineLimits | undefined): Promise<{ cart: CartRow; changed: boolean }> {
+  if (!hasLimits(inline)) return { cart, changed: false };
+  const extra = parseExtraAllergens(inline.extra_allergens);
+  const next = {
+    maxTotal: lowerOf(cart.maxTotal, inline.max_total),
+    maxEtaMinutes: lowerOf(cart.maxEtaMinutes, inline.max_eta_minutes),
+    extraAllergens: mergeAllergens(cart.extraAllergens, extra),
+  };
+  const changed =
+    next.maxTotal !== cart.maxTotal || next.maxEtaMinutes !== cart.maxEtaMinutes || next.extraAllergens.join() !== cart.extraAllergens.join();
+  if (!changed) return { cart, changed };
+  const [updated] = await tx.update(carts).set(next).where(eq(carts.id, cart.id)).returning();
+  return { cart: updated, changed };
+}
+
+/**
+ * Runs `work` with the newly stated limits already saved. If `work` refuses
+ * (an AppError), the refused change is rolled back but the limits are kept and
+ * the version goes up once, so a cap like "under 300" is remembered even when
+ * the ₹350 dish that came with it is refused. Other errors roll back everything.
+ */
+async function withInlineLimits<T>(
+  tx: Tx,
+  cart: CartRow,
+  inline: InlineLimits | undefined,
+  work: (sp: Tx, cart: CartRow, limitsChanged: boolean) => Promise<T>,
+): Promise<{ ok: T } | { refused: AppError }> {
+  // Validate first (unknown allergen names), before anything is written.
+  if (hasLimits(inline)) parseExtraAllergens(inline.extra_allergens);
+  const { cart: limited, changed } = await applyInlineLimits(tx, cart, inline);
+  try {
+    // A savepoint: a refusal inside undoes only the change, not the limits above.
+    return { ok: await tx.transaction((sp) => work(sp, limited, changed)) };
+  } catch (err) {
+    if (!(err instanceof AppError) || !changed) throw err;
+    await tx.update(carts).set({ version: cart.version + 1, updatedAt: new Date() }).where(eq(carts.id, cart.id));
+    return { refused: err };
+  }
+}
+
+/**
+ * Runs one cart change under one lock, in this order:
+ *   1. lock the cart row,
+ *   2. a repeated request_id returns the current cart (nothing changes, limits included),
+ *   3. a stale expected_cart_version is refused (nothing changes, limits included),
+ *   4. limits stated with this request are saved,
+ *   5. `change` computes the new lines, the whole new cart is validated, then written,
+ *   6. the version goes up exactly once.
  */
 /** Optional retry key: the same request_id for the same operation changes the cart only once. */
 export type Idempotency = { requestId?: string; operation: string };
@@ -181,8 +211,9 @@ export async function mutateCart(
   expectedVersion: number | undefined,
   change: (lines: Map<string, Line>, cart: CartRow, ctx: UserContext, tx: Tx) => Promise<void>,
   idem?: Idempotency,
+  inline?: InlineLimits,
 ) {
-  return db.transaction(async (tx) => {
+  const outcome = await db.transaction(async (tx) => {
     const cart = await lockCart(tx, userId);
     const requestId = idem?.requestId?.trim();
     if (requestId) {
@@ -198,35 +229,41 @@ export async function mutateCart(
           throw new AppError("VALIDATION_ERROR", `request_id ${requestId} was already used for ${seen.operation}. Use a new request_id for a new change.`);
         }
         const ctx = await loadUserContext(tx, userId);
-        return { ...(await buildCartView(tx, cart, ctx)), replayed: true };
+        return { ok: { ...(await buildCartView(tx, cart, ctx)), replayed: true } };
       }
     }
+    // Compared with the version BEFORE this request touches anything.
     if (expectedVersion != null && expectedVersion !== cart.version) {
       throw new AppError("CART_CHANGED", `The cart changed (now version ${cart.version}). Call view_cart and try again.`, { cart_version: cart.version }, 409);
     }
-    const ctx = await loadUserContext(tx, userId);
-    const current = await loadLines(tx, cart.id);
-    const lines = new Map(current.map((l) => [l.dish.id, { ...l }]));
-    await change(lines, cart, ctx, tx);
+    return withInlineLimits(tx, cart, inline, async (sp, limited) => {
+      const tx = sp; // everything below runs inside the savepoint
+      const ctx = await loadUserContext(tx, userId); // sees the limits saved just above
+      const current = await loadLines(tx, cart.id);
+      const lines = new Map(current.map((l) => [l.dish.id, { ...l }]));
+      await change(lines, limited, ctx, tx);
 
-    const next = [...lines.values()].filter((l) => l.quantity > 0);
-    const restaurantId = next[0]?.dish.restaurantId ?? null;
-    const restaurant = await loadRestaurant(tx, restaurantId);
-    const problems = cartProblems(next, restaurant, ctx, cart);
-    if (problems.length) throw problems[0]; // nothing written: the old cart stays as it was
+      const next = [...lines.values()].filter((l) => l.quantity > 0);
+      const restaurantId = next[0]?.dish.restaurantId ?? null;
+      const restaurant = await loadRestaurant(tx, restaurantId);
+      const problems = cartProblems(next, restaurant, ctx, limited);
+      if (problems.length) throw problems[0]; // the old items stay as they were
 
-    await tx.delete(cartItems).where(eq(cartItems.cartId, cart.id));
-    if (next.length) {
-      await tx.insert(cartItems).values(next.map((l) => ({ cartId: cart.id, dishId: l.dish.id, quantity: l.quantity })));
-    }
-    const [updated] = await tx
-      .update(carts)
-      .set({ restaurantId, version: cart.version + 1, updatedAt: new Date() })
-      .where(eq(carts.id, cart.id))
-      .returning();
-    if (requestId) await tx.insert(cartRequests).values({ userId, requestId, operation: idem!.operation });
-    return { ...(await buildCartView(tx, updated, ctx)), replayed: false };
+      await tx.delete(cartItems).where(eq(cartItems.cartId, cart.id));
+      if (next.length) {
+        await tx.insert(cartItems).values(next.map((l) => ({ cartId: cart.id, dishId: l.dish.id, quantity: l.quantity })));
+      }
+      const [updated] = await tx
+        .update(carts)
+        .set({ restaurantId, version: cart.version + 1, updatedAt: new Date() })
+        .where(eq(carts.id, cart.id))
+        .returning();
+      if (requestId) await tx.insert(cartRequests).values({ userId, requestId, operation: idem!.operation });
+      return { ...(await buildCartView(tx, updated, ctx)), replayed: false };
+    });
   });
+  if ("refused" in outcome) throw outcome.refused;
+  return outcome.ok;
 }
 
 export async function findDish(tx: Tx, dishId: string): Promise<Dish> {
@@ -265,7 +302,6 @@ export async function addToCart(
   userId: string,
   input: { dish_id: string; quantity?: number; expected_cart_version?: number; request_id?: string } & InlineLimits,
 ) {
-  await tightenLimits(db, userId, input);
   const qty = input.quantity ?? 1;
   return mutateCart(db, userId, input.expected_cart_version, async (lines, _cart, ctx, tx) => {
     const dish = await findDish(tx, input.dish_id);
@@ -274,7 +310,7 @@ export async function addToCart(
     const quantity = (existing?.quantity ?? 0) + qty;
     if (quantity > MAX_QUANTITY) throw new AppError("VALIDATION_ERROR", `At most ${MAX_QUANTITY} of one dish per order.`);
     lines.set(dish.id, { dish, quantity });
-  }, { requestId: input.request_id, operation: "add_to_cart" });
+  }, { requestId: input.request_id, operation: "add_to_cart" }, input);
 }
 
 /** Sets the final quantity (0 removes). Absolute, so a retried call does no harm. */
@@ -352,5 +388,5 @@ export async function setCartLimits(
   });
 }
 
-export { buildCartView, loadLines, loadRestaurant, tightenLimits };
+export { buildCartView, loadLines, loadRestaurant, withInlineLimits };
 export type { Line };
