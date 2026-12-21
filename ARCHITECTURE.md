@@ -245,6 +245,10 @@ browser /chat --(useChat, streamed)--> /api/chat --> streamText (Gemini)
   Every case counts, and errors are labelled, never dropped. Results are cached only for the same eval
   code, intent, deployment commit and model settings. Deterministic checks (`npm test`, MCP and UI smoke
   tests) run in CI without model calls. `/evals` shows the committed results.
+- **Voice.** The browser's Web Speech API, so no audio leaves through our server and nothing costs
+  money. Speech only fills the message box; the user presses Send. This keeps voice outside the safety
+  path: a spoken "yes" is just text and meets the same consent check. Replies can be read aloud, with
+  rupee amounts said as words and ids removed (`src/lib/client/voice.ts`).
 - **Memory.** `get_past_orders` and `reorder` reuse past orders as the memory (nothing new is stored).
   Every past dish is checked again against today's profile, so a new allergy blocks a reorder.
 - **Time of day.** The prompt gets the meal slot in India time (breakfast, lunch, evening snack,
