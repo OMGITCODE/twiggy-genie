@@ -4,6 +4,7 @@ import { useChat } from "@ai-sdk/react";
 import { DefaultChatTransport, type UIMessage } from "ai";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { trackOrder } from "@/lib/client/live-order";
 
 type CartItem = { dish_id: string; name: string; unit_price: number; quantity: number; line_total: number };
 type Order = {
@@ -82,34 +83,29 @@ export default function ChatPage() {
     const t = setTimeout(refreshPanel, 0);
     return () => clearTimeout(t);
   }, [toolsDone, refreshPanel]);
-  // Live tracking: follow the newest active order over Server-Sent Events.
-  // If SSE fails (proxy, old browser), poll every 5s instead.
+  // Live tracking: follow the newest active order (SSE, or polling as a fallback).
   const activeId = panel?.orders.find((o) => !["DELIVERED", "CANCELLED"].includes(o.status))?.order_id;
-  const [sseFailed, setSseFailed] = useState(false);
+  const [liveMode, setLiveMode] = useState<"sse" | "poll" | "stopped">("sse");
   useEffect(() => {
-    if (!activeId || sseFailed || typeof EventSource === "undefined") return;
-    const es = new EventSource(`/api/orders/${activeId}/stream`);
-    let errors = 0;
-    es.addEventListener("status", (e) => {
-      errors = 0;
-      const order = JSON.parse((e as MessageEvent).data) as Order;
-      setPanel((p) => (p ? { ...p, orders: p.orders.map((o) => (o.order_id === order.order_id ? order : o)) } : p));
-    });
-    es.addEventListener("done", () => es.close());
-    es.onerror = () => {
-      // A normal reconnect after the ~50s connection limit fires one error; several in a row mean SSE is not working.
-      if (++errors >= 3) {
-        es.close();
-        setSseFailed(true);
-      }
-    };
-    return () => es.close();
-  }, [activeId, sseFailed]);
-  useEffect(() => {
-    if (!activeId || !sseFailed) return;
-    const id = setInterval(refreshPanel, 5000);
-    return () => clearInterval(id);
-  }, [activeId, sseFailed, refreshPanel]);
+    if (!activeId) return;
+    const tracker = trackOrder(
+      activeId,
+      (order) => setPanel((p) => (p ? { ...p, orders: p.orders.map((o) => (o.order_id === order.order_id ? { ...o, ...order } : o)) } : p)),
+      {
+        EventSource: typeof EventSource === "undefined" ? undefined : EventSource,
+        poll: async () => {
+          const res = await fetch("/api/me/cart");
+          if (!res.ok) return null;
+          const data = (await res.json()) as Panel;
+          return data.orders.find((o) => o.order_id === activeId) ?? null;
+        },
+        setInterval: (fn, ms) => window.setInterval(fn, ms),
+        clearInterval: (id) => window.clearInterval(id as number),
+        onMode: setLiveMode,
+      },
+    );
+    return () => tracker.stop(); // closes the stream or the polling when the order changes or the page unmounts
+  }, [activeId]);
   useEffect(() => {
     // Braces matter: newer browsers make scrollIntoView return a Promise, and an effect may only return a cleanup function.
     bottom.current?.scrollIntoView({ behavior: "smooth" });
@@ -212,7 +208,7 @@ export default function ChatPage() {
         {panel && panel.orders.length > 0 && (
           <div className="rounded border bg-white p-4 text-sm">
             <h2 className="mb-2 font-semibold">
-              Recent orders {activeId && <span className="ml-1 text-xs font-normal text-green-700">{sseFailed ? "(refreshing)" : "● live"}</span>}
+              Recent orders {activeId && <span className="ml-1 text-xs font-normal text-green-700">{liveMode === "poll" ? "(refreshing every 5s)" : "● live"}</span>}
             </h2>
             {panel.orders.map((o) => (
               <div key={o.order_id} className="mb-2">
