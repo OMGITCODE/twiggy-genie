@@ -5,6 +5,7 @@ import { DefaultChatTransport, type UIMessage } from "ai";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { trackOrder } from "@/lib/client/live-order";
+import { listen, recognitionCtor, speak, type VoiceLang } from "@/lib/client/voice";
 import {
   ConfirmCard,
   DishCards,
@@ -74,10 +75,64 @@ export default function ChatPage() {
     }
   }, []);
 
+  // ---- voice (browser Web Speech API; see src/lib/client/voice.ts) ----
+  const [micSupported, setMicSupported] = useState(false);
+  const [listening, setListening] = useState(false);
+  const [voiceNote, setVoiceNote] = useState<string | null>(null);
+  const [voiceLang, setVoiceLang] = useState<VoiceLang>("en-IN");
+  const [readAloud, setReadAloud] = useState(false);
+  const stopListening = useRef<(() => void) | null>(null);
+  const voicePrefs = useRef({ readAloud, voiceLang });
+  useEffect(() => {
+    voicePrefs.current = { readAloud, voiceLang };
+  }, [readAloud, voiceLang]);
+  useEffect(() => {
+    // Checked after mount, so the server-rendered HTML and the first client render match.
+    const t = setTimeout(() => {
+      setMicSupported(recognitionCtor(window) !== null);
+      setReadAloud(localStorage.getItem("genie-read-aloud") === "1");
+      const lang = localStorage.getItem("genie-voice-lang");
+      if (lang === "hi-IN" || lang === "en-IN") setVoiceLang(lang);
+    }, 0);
+    return () => {
+      clearTimeout(t);
+      stopListening.current?.();
+      if (typeof speechSynthesis !== "undefined") speechSynthesis.cancel();
+    };
+  }, []);
+
   const { messages, sendMessage, status, error, regenerate, clearError } = useChat({
     transport: new DefaultChatTransport({ api: "/api/chat" }),
-    onFinish: () => void refreshPanel(),
+    onFinish: ({ message }) => {
+      void refreshPanel();
+      const { readAloud: on, voiceLang: lang } = voicePrefs.current;
+      if (on && typeof speechSynthesis !== "undefined") {
+        const text = message.parts.map((p) => (p.type === "text" ? p.text : "")).join(" ");
+        speak(speechSynthesis, SpeechSynthesisUtterance, text, lang);
+      }
+    },
   });
+
+  const toggleMic = () => {
+    if (listening) return stopListening.current?.();
+    const Ctor = recognitionCtor(window);
+    if (!Ctor) return;
+    if (typeof speechSynthesis !== "undefined") speechSynthesis.cancel(); // don't let Genie's voice be heard as yours
+    setVoiceNote(null);
+    setListening(true);
+    stopListening.current = listen(Ctor, voiceLang, {
+      onText: (text, final) => {
+        setInput(text);
+        if (final) setVoiceNote("Check the text, then press Send. Nothing is sent until you do.");
+      },
+      onError: (msg) => setVoiceNote(msg),
+      onDone: () => {
+        setListening(false);
+        stopListening.current = null;
+        inputRef.current?.focus();
+      },
+    });
+  };
 
   // Load the cart on open and refresh it whenever a tool finishes. The fetch is
   // scheduled (not called directly) so React never sets state inside the effect body.
@@ -118,6 +173,8 @@ export default function ChatPage() {
   const send = (text: string) => {
     if (!text.trim() || busy) return;
     if (error) clearError();
+    if (typeof speechSynthesis !== "undefined") speechSynthesis.cancel();
+    setVoiceNote(null);
     sendMessage({ text });
     setInput("");
   };
@@ -143,7 +200,7 @@ export default function ChatPage() {
   }
 
   return (
-    <div className="grid gap-4 md:grid-cols-[1fr_300px]">
+    <div className="grid grid-cols-1 gap-4 md:grid-cols-[minmax(0,1fr)_300px]">
       {/* Phones: a one-line cart summary that opens the cart panel. */}
       <button
         onClick={() => setShowPanel((v) => !v)}
@@ -213,12 +270,57 @@ export default function ChatPage() {
             className="min-w-0 flex-1 rounded border p-2 text-base sm:text-sm"
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            placeholder='Try "a vegetarian dinner without dairy under 350"'
+            placeholder={listening ? "Listening..." : 'Try "a vegetarian dinner without dairy under 350"'}
+            aria-label="Message to Genie"
           />
+          {micSupported && (
+            <button
+              type="button"
+              onClick={toggleMic}
+              aria-pressed={listening}
+              aria-label={listening ? "Stop listening" : "Speak your order"}
+              title={listening ? "Stop listening" : "Speak your order"}
+              className={`rounded border px-3 text-base ${listening ? "animate-pulse border-red-400 bg-red-50" : "hover:bg-orange-50"}`}
+            >
+              {listening ? "■" : "🎤"}
+            </button>
+          )}
           <button className="rounded bg-orange-600 px-4 text-sm text-white disabled:opacity-50" disabled={busy}>
             Send
           </button>
         </form>
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-3 pb-2 text-xs text-neutral-600">
+          {voiceNote && <p role="status" className="w-full text-orange-800">{voiceNote}</p>}
+          {micSupported && (
+            <label className="flex items-center gap-1">
+              Voice language
+              <select
+                className="rounded border px-1 py-0.5"
+                value={voiceLang}
+                onChange={(e) => {
+                  const lang = e.target.value as VoiceLang;
+                  setVoiceLang(lang);
+                  localStorage.setItem("genie-voice-lang", lang);
+                }}
+              >
+                <option value="en-IN">English (India)</option>
+                <option value="hi-IN">हिन्दी (Hindi)</option>
+              </select>
+            </label>
+          )}
+          <label className="flex items-center gap-1">
+            <input
+              type="checkbox"
+              checked={readAloud}
+              onChange={(e) => {
+                setReadAloud(e.target.checked);
+                localStorage.setItem("genie-read-aloud", e.target.checked ? "1" : "0");
+                if (!e.target.checked && typeof speechSynthesis !== "undefined") speechSynthesis.cancel();
+              }}
+            />
+            Read replies aloud
+          </label>
+        </div>
       </section>
 
       <aside className={`space-y-4 md:block ${showPanel ? "block" : "hidden"}`}>
