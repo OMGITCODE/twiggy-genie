@@ -137,6 +137,33 @@ nothing fits it explains why: `blocked_matches` (unsafe, names only, no ids),
    is the last safety net.
 3. Above ₹2,000, the first `place_order` call returns `HIGH_VALUE_CONFIRMATION_REQUIRED`
    with a `challenge_id`; the second call must send both ids.
+4. `place_order` also checks that the address and ETA are still the ones the preview showed.
+
+**Confirmation lifecycle**
+
+```
+preview_order ──> active ──place_order──> used (one order, unique index)
+                    │  ├── newer preview ─────────> superseded  (CART_CHANGED)
+                    │  ├── cart changed ──────────> version mismatch (CART_CHANGED)
+                    │  ├── profile changed ───────> superseded  (CART_CHANGED)
+                    │  └── 5 minutes ─────────────> expired     (CONFIRMATION_EXPIRED)
+                    └── total > ₹2,000: first place_order issues a challenge (5 min),
+                        second place_order with both ids places it; a profile change
+                        or a new preview kills the challenge with the confirmation.
+```
+
+**Profile changes after a preview.** `updateProfile` locks the cart row first (same lock
+order as checkout), saves the profile, and if address, city, diet, allergies or budget
+changed, marks every active confirmation of the user superseded (clearing any challenge)
+and bumps the cart version. So the old id gets `CART_CHANGED` and the user must see a fresh
+preview with the new details.
+
+**Retry safety.** `add_to_cart` and `reorder` accept an optional `request_id`. Inside the
+cart's locked transaction the server looks it up in `cart_requests` (primary key: user,
+request_id). Seen before: nothing changes and the current cart is returned with
+`replayed: true`. This check runs before the `expected_cart_version` check, so a retry that
+carries the original version is recognised as a retry. A refused change writes nothing,
+not even the request_id. Genie sends its tool-call id as the request_id.
 
 **Why the id lives in code:** a model can be wrong, restaurant text can claim "pre-approved",
 and any MCP client can call the server. Only server code is guaranteed to run.
@@ -167,6 +194,11 @@ browser /chat --(useChat, streamed)--> /api/chat --> streamText (Gemini)
   returns 429/5xx or produces no output within 20s. The answering model and any skipped models are sent
   in each reply's metadata, and the evals report them.
 
+- **Eval methodology.** `npm run eval` drives Genie through `/api/chat` with a rule-based
+  simulated user, then reads back every order over MCP and grades safety and task success
+  separately (`scripts/eval-grade.ts`, tested with bad transcripts). Every case is counted;
+  errors are labelled, never dropped. Deterministic checks (`npm test`, MCP and UI smoke
+  tests) run in CI without model calls.
 - **Memory.** `get_past_orders` and `reorder` reuse past orders as the memory (nothing new is stored).
   Every past dish is checked again against today's profile, so a new allergy blocks a reorder.
 - **Time of day.** The prompt gets the meal slot in India time (breakfast, lunch, evening snack,
