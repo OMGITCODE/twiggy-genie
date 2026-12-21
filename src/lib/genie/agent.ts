@@ -178,6 +178,22 @@ Safety
 }
 
 /** Was this confirmation (and challenge, if any) shown to the user BEFORE this request started? */
+/**
+ * The code gate in front of Genie's place_order: the user's latest message must
+ * be a clear yes AND the preview (or ₹2,000 challenge) it answers must be the
+ * latest one, shown in an EARLIER turn.
+ */
+export async function placeOrderAllowed(
+  db: DB,
+  userId: string,
+  args: { confirmation_id?: unknown; challenge_id?: unknown },
+  lastUserText: string,
+  turnStart: Date,
+): Promise<boolean> {
+  if (!isClearYes(lastUserText)) return false;
+  return shownInEarlierTurn(db, userId, String(args.confirmation_id ?? ""), args.challenge_id as string | undefined, turnStart);
+}
+
 async function shownInEarlierTurn(db: DB, userId: string, confirmationId: string, challengeId: string | undefined, turnStart: Date) {
   const [conf] = await db
     .select()
@@ -209,7 +225,6 @@ export async function startGenie({ db, userId, messages, lastUserText }: GenieTu
   await client.connect(clientSide);
   const { tools: mcpTools } = await client.listTools();
 
-  const consentOk = isClearYes(lastUserText);
   const tools: ToolSet = {};
   for (const t of mcpTools) {
     tools[t.name] = dynamicTool({
@@ -218,8 +233,7 @@ export async function startGenie({ db, userId, messages, lastUserText }: GenieTu
       execute: async (input) => {
         const args = (input ?? {}) as Record<string, unknown>;
         if (t.name === "place_order") {
-          const shownBefore = await shownInEarlierTurn(db, userId, String(args.confirmation_id ?? ""), args.challenge_id as string | undefined, turnStart);
-          if (!consentOk || !shownBefore) {
+          if (!(await placeOrderAllowed(db, userId, args, lastUserText, turnStart))) {
             return {
               error: {
                 code: "USER_CONFIRMATION_REQUIRED",
