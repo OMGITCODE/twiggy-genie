@@ -12,7 +12,7 @@
 import { google } from "@ai-sdk/google";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { dynamicTool, isStepCount, jsonSchema, streamText, type ModelMessage, type ToolSet } from "ai";
+import { dynamicTool, isStepCount, jsonSchema, streamText, wrapLanguageModel, type ModelMessage, type ToolSet } from "ai";
 import { and, eq } from "drizzle-orm";
 import type { DB } from "@/db/client";
 import { orderConfirmations } from "@/db/schema";
@@ -23,6 +23,48 @@ import { isClearYes } from "./consent";
 
 export const GENIE_MODEL = process.env.GENIE_MODEL ?? "gemini-3.6-flash";
 export const MAX_STEPS = 10;
+/** Tried in order when the main model is busy (503), rate limited (429) or failing (5xx). */
+export const FALLBACK_MODELS = (process.env.GENIE_FALLBACK_MODELS ?? "gemini-3.8-flash")
+  .split(",")
+  .map((m) => m.trim())
+  .filter((m) => m && m !== GENIE_MODEL);
+
+const isBusy = (err: unknown) => {
+  const status = (err as { statusCode?: number }).statusCode;
+  return status === 429 || (status !== undefined && status >= 500);
+};
+
+/**
+ * The model Genie talks to: GENIE_MODEL, and if Google says it is overloaded,
+ * the same request goes to the next model in FALLBACK_MODELS. `used.id` records
+ * which model actually answered, for the eval report.
+ */
+export function genieModel(used: { id: string }) {
+  return wrapLanguageModel({
+    model: google(GENIE_MODEL),
+    middleware: {
+      specificationVersion: "v4",
+      wrapStream: async ({ doStream, params }) => {
+        try {
+          used.id = GENIE_MODEL;
+          return await doStream();
+        } catch (err) {
+          let last = err;
+          for (const id of FALLBACK_MODELS) {
+            if (!isBusy(last)) break;
+            try {
+              used.id = id;
+              return await google(id).doStream(params);
+            } catch (e) {
+              last = e;
+            }
+          }
+          throw last;
+        }
+      },
+    },
+  });
+}
 
 export function systemPrompt(p: { name: string; city: string; diet: string; allergens: string[]; defaultBudget: number | null }, now = new Date()) {
   const ist = now.toLocaleString("en-IN", { timeZone: "Asia/Kolkata", weekday: "long", hour: "numeric", minute: "2-digit" });
@@ -117,8 +159,9 @@ export async function startGenie({ db, userId, messages, lastUserText }: GenieTu
     });
   }
 
+  const used = { id: GENIE_MODEL };
   const result = streamText({
-    model: google(GENIE_MODEL),
+    model: genieModel(used),
     instructions: systemPrompt(profile),
     messages,
     tools,
@@ -133,7 +176,7 @@ export async function startGenie({ db, userId, messages, lastUserText }: GenieTu
       await server.close().catch(() => {});
     },
   });
-  return result;
+  return { result, used };
 }
 
 /**

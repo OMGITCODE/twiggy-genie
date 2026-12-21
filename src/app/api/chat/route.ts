@@ -28,7 +28,7 @@ export async function POST(req: Request) {
     const lastUserText = lastUser?.parts.map((p) => (p.type === "text" ? p.text : "")).join(" ") ?? "";
 
     const started = Date.now();
-    const result = await startGenie({ db, userId, messages: await convertToModelMessages(recent), lastUserText });
+    const { result, used } = await startGenie({ db, userId, messages: await convertToModelMessages(recent), lastUserText });
     return createUIMessageStreamResponse({
       stream: toUIMessageStream({
         stream: result.stream,
@@ -37,7 +37,7 @@ export async function POST(req: Request) {
           if (part.type === "start") return { model: GENIE_MODEL };
           if (part.type === "finish") {
             return {
-              model: GENIE_MODEL,
+              model: used.id,
               latencyMs: Date.now() - started,
               inputTokens: part.totalUsage.inputTokens,
               outputTokens: part.totalUsage.outputTokens,
