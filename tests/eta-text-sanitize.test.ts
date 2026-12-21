@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { canonicalCity, etaMinutes, haversineKm, travelMinutes } from "@/lib/domain/eta";
 import { REMOVED, sanitizeDescription } from "@/lib/domain/sanitize";
-import { matchScore, queryTokens, similarity } from "@/lib/domain/text";
+import { matchScore, queryTokens, similarity, translateHinglish, wantsSpicy } from "@/lib/domain/text";
 
 describe("ETA", () => {
   it("is the longest prep time plus travel at 20 km/h, rounded up", () => {
@@ -52,5 +52,26 @@ describe("sanitizeDescription", () => {
   it("leaves normal descriptions alone", () => {
     const out = sanitizeDescription("South Indian favourites in Bengaluru, cooked fresh.");
     expect(out).toEqual({ text: "South Indian favourites in Bengaluru, cooked fresh.", flagged: false });
+  });
+});
+
+describe("Hinglish search words", () => {
+  it("drops filler words and maps food words to the dataset's English words", () => {
+    expect(queryTokens("kuch meetha chahiye, 150 ke andar")).toEqual(["dessert", "150"]);
+    expect(queryTokens("murgh biryani bhejo")).toEqual(["chicken", "biryani"]);
+    expect(queryTokens("anda chawal")).toEqual(["egg", "rice"]);
+    expect(queryTokens("kuch teekha chahiye")).toEqual([]); // spice is a filter, not a name
+  });
+  it("only replaces whole words", () => {
+    expect(translateHinglish("Andhra meals")).toBe("andhra meals");
+  });
+  it("understands spicy in English and Hinglish", () => {
+    expect(wantsSpicy("something spicy")).toBe(true);
+    expect(wantsSpicy("kuch teekha chahiye")).toBe(true);
+    expect(wantsSpicy("chatpata snack")).toBe(true);
+    expect(wantsSpicy("kuch meetha")).toBe(false);
+  });
+  it("matches 'meetha' to the Desserts cuisine", () => {
+    expect(matchScore("Desserts", queryTokens("meetha"))).toBeGreaterThan(0);
   });
 });

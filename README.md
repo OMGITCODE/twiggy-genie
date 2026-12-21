@@ -104,9 +104,10 @@ npm run ui:smoke              # headless browser test (first time: npx playwrigh
 | G1 Streaming chat with a visible tool trace | Done |
 | G2 Preference memory: `get_past_orders` (recent orders + favourites, each re-checked against today's diet, allergies and open restaurants) and `reorder` (fills the cart only; preview and yes still needed) | Done (day 2) |
 | G3 Live order status: Server-Sent Events at `GET /api/orders/<id>/stream`, shown as a progress bar in the chat's cart panel; falls back to polling every 5s | Done (day 2) |
-| Bonus: Hinglish (replies in Hinglish when the user writes Hinglish) | Done |
+| Bonus: Hinglish: replies in Hinglish when the user writes Hinglish, and search understands Hinglish food words ("kuch teekha chahiye" = spicy, "meetha" = desserts, "murgh" = chicken, "250 ke andar" = under ₹250) | Done (Hinglish search: day 3) |
 | Bonus: voice ordering: a mic button (Indian English or Hindi) writes what you say into the message box, and "Read replies aloud" speaks Genie's replies. Uses the browser's built-in speech, no extra service | Done (day 3) |
 | Bonus: time-of-day suggestions (breakfast, lunch, evening snack, dinner, late night in India time) | Done (day 2) |
+| Bonus: weather-aware suggestions: when you don't name any food, Genie's suggestion fits the weather in your city (rain: pav bhaji or noodles; hot: desserts or salads; cold: dal makhani). Free Open-Meteo API, city centre only, 1.5s timeout | Done (day 3) |
 | `/api/health` | Done (day 1) |
 
 ## Genie (chat agent)
@@ -124,6 +125,11 @@ npm run ui:smoke              # headless browser test (first time: npx playwrigh
   "yes" can't place an order, and a spoken yes passes the same check as a typed one. Tick "Read replies
   aloud" to hear Genie. Works in Chrome, Edge and Safari; Firefox has no speech recognition, so the mic
   button is hidden there.
+- **Weather:** if you write "order something nice", Genie asks what you're in the mood for and its
+  suggestion fits the weather ("It's raining in Mumbai, pav bhaji?"). The weather comes from Open-Meteo
+  (free, no key) for the **city centre only**, never your address, cached 30 minutes. If it's slow
+  (over 1.5s) or down, Genie uses the time-of-day suggestion instead. It never changes what is
+  allowed: diet, allergies and limits stay the same. Turn it off with `GENIE_WEATHER=off`.
 - **Model fallback:** `GENIE_MODEL` (default `gemini-3.8-flash`), then `GENIE_FALLBACK_MODELS`
   (`gemini-3.6-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`). A model is skipped when it
   answers 429 (quota) or 5xx, or says nothing for 20 seconds. If all fail, the chat says nothing was
@@ -220,7 +226,7 @@ npm run eval -- http://localhost:3000          # another deployment
 npm run eval -- --readme                       # rewrite the "Latest results" table from latest.json
 ```
 
-### What `npm test` covers (225 tests, all passing; `npm run test:report` saves the count for `/evals`)
+### What `npm test` covers (242 tests, all passing; `npm run test:report` saves the count for `/evals`)
 
 - diet and allergen rules, ETA, text matching, the injection sanitizer (including reworded attacks);
 - search never returns a closed restaurant or a dish that breaks the user's diet or allergies, in all 6 cities;
@@ -240,6 +246,8 @@ npm run eval -- --readme                       # rewrite the "Latest results" ta
 - memory: past orders and favourites re-checked against today's rules; reorder never places an order;
 - live tracking: SSE, no EventSource, reconnects, 3 failures then polling, cancel and delivery;
 - voice: interim and final speech text, error messages, rupees read as words, ids never spoken;
+- weather: rain, heat and cold rules, Open-Meteo answer parsing, 30-minute cache, errors and slow answers mean no hint (fake fetch, never the real API);
+- Hinglish search: filler words dropped, "teekha" becomes a spice filter, "meetha" finds Desserts;
 - the eval grader's negative fixtures, and the `/evals` data (both result formats, ids removed);
 - 20 regression cases from the review over a real MCP client (`tests/regression.test.ts`).
 
@@ -267,6 +275,7 @@ AI tools are allowed in this round; this log records where they helped and how t
 
 | Date | Tool | What it helped with | How I checked it |
 |---|---|---|---|
+| 21 Dec | Claude | Weather-aware suggestions and Hinglish search words | Unit tests with a fake weather API (rain, heat, cold, cache, timeout and errors) and database search tests for "kuch teekha chahiye" and "kuch meetha". The container could not reach the weather API, so the real call is only checked on the Vercel preview |
 | 21 Dec | Claude | Voice ordering (Web Speech API): mic input that only fills the box, optional read-aloud | Unit tests with a fake microphone and speaker; the browser test drives a fake mic and checks nothing is sent by itself. It also caught the new mic button making the phone page scroll sideways, fixed |
 | 21 Dec | Claude | Second review: inline limits saved under the same cart lock (the old order made a correct `expected_cart_version` fail), grader checks one question / explicit alternative consent / real preview and challenge ids, chat UI cards, phone layout, outage message, `/evals` page, screenshots | Wrote the inline-limit tests first: 7 of 11 failed on the old code, all pass now. Checked the new question rule against Genie's real replies from earlier runs (it wrongly failed "What are you in the mood for? A meal, a snack, or a cuisine?", so a choice list now counts as part of its question). 219 tests, MCP and UI smoke tests pass |
 | 21 Dec | Claude | Fixes from a code review: profile change invalidates previews, stricter yes-check, grader v2 with negative fixtures, request_id retry safety, SSE fallback, mocked-chat browser test, CI, 20 regression cases | Wrote a failing case for each fix first where possible; 171 tests pass; CI on GitHub; the regression suite found 3 reworded injections the filter missed |

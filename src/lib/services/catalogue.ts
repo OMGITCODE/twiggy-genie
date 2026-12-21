@@ -15,7 +15,7 @@ import { dishes, restaurants, type Dish, type Restaurant } from "@/db/schema";
 import { checkDishForUser } from "@/lib/domain/diet";
 import { etaMinutes, haversineKm, travelMinutes } from "@/lib/domain/eta";
 import { sanitizeDescription } from "@/lib/domain/sanitize";
-import { matchScore, queryTokens, similarity } from "@/lib/domain/text";
+import { matchScore, queryTokens, similarity, wantsSpicy } from "@/lib/domain/text";
 import { AppError } from "@/lib/errors";
 import { loadUserContext, lowerOf, type UserContext } from "./context";
 
@@ -95,8 +95,8 @@ export async function searchRestaurants(db: DB, userId: string, params: SearchPa
   const priceCap = lowerOf(params.max_price, ctx.limits.maxTotal);
   const etaCap = lowerOf(params.max_eta_minutes, ctx.limits.maxEtaMinutes);
   const tokens = params.query ? queryTokens(params.query) : [];
-  // "spicy" in the text means spice level 3 or more, unless the caller set a filter.
-  if (params.min_spice == null && params.query && /\bspicy\b/i.test(params.query)) params = { ...params, min_spice: 3 };
+  // "spicy" (or Hinglish "teekha") in the text means spice level 3 or more, unless the caller set a filter.
+  if (params.min_spice == null && params.query && wantsSpicy(params.query)) params = { ...params, min_spice: 3 };
   const cuisineFilter = params.cuisine?.trim().toLowerCase();
 
   // Does the text query name a cuisine ("chinese", "desserts")? Then treat it as a cuisine filter.

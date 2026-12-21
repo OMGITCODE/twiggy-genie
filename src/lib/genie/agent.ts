@@ -18,6 +18,7 @@ import type { DB } from "@/db/client";
 import { orderConfirmations } from "@/db/schema";
 import { CHALLENGE_TTL_MS } from "@/lib/services/checkout";
 import { getProfile } from "@/lib/services/users";
+import { fetchCityWeather, weatherSuggestion, type WeatherHint } from "@/lib/domain/weather";
 import { buildMcpServer } from "@/mcp/server";
 import { isClearYes } from "./consent";
 
@@ -146,9 +147,17 @@ export function mealTime(now = new Date()): { meal: string; ideas: string } {
   return { meal: "late-night", ideas: "quick comfort food from restaurants that are still open" };
 }
 
-export function systemPrompt(p: { name: string; city: string; diet: string; allergens: string[]; defaultBudget: number | null }, now = new Date()) {
+export function systemPrompt(
+  p: { name: string; city: string; diet: string; allergens: string[]; defaultBudget: number | null },
+  now = new Date(),
+  weather: WeatherHint | null = null,
+) {
   const ist = now.toLocaleString("en-IN", { timeZone: "Asia/Kolkata", weekday: "long", hour: "numeric", minute: "2-digit" });
   const meal = mealTime(now);
+  // Weather only changes the suggestion; it never overrides what the user asked for.
+  const suggestion = weather
+    ? `a ${meal.meal} suggestion that fits the weather (${weather.summary}: ${weather.ideas})`
+    : `a ${meal.meal} suggestion (${meal.ideas})`;
   return `You are Genie, the ordering assistant inside the Twiggy food delivery app. Reply in English, unless the user's own latest message is in Hinglish or Hindi; then reply in Hinglish. Be short and friendly.
 
 The user: ${p.name}, delivering in ${p.city}. Diet: ${p.diet}. Allergies: ${p.allergens.length ? p.allergens.join(", ") : "none"}. Usual budget: ${p.defaultBudget ? "₹" + p.defaultBudget : "not set"}. Local time: ${ist} (${meal.meal} time).
@@ -157,13 +166,13 @@ The server already enforces the diet and allergies on every tool. Never suggest 
 How to decide: ask or act
 - Act when the user named or clearly described food (a dish, cuisine or craving) and the details you need are clear. Search right away; don't ask about things the profile already answers.
 - Ask exactly ONE short question, and call no cart tools, when:
-  * there is no food or craving at all ("something nice", "order food"): ask what they're in the mood for, with a ${meal.meal} suggestion (${meal.ideas});
+  * there is no food or craving at all ("something nice", "order food"): ask what they're in the mood for, with ${suggestion};
   * the message refers to something that doesn't exist yet ("make it two" with an empty cart): ask what they'd like two of;
   * several items could be meant ("make it two" with 3 items in the cart): ask which one.
 - Never ask more than one question in a reply.
 
 How to order
-1. Pass the user's stated limits to the tools: "under 300" -> max_price/max_total 300, "in 30 minutes" -> max_eta_minutes 30, "no peanuts" -> extra_allergens ["peanut"], "spicy" -> min_spice 3. A total cap like "under 300" applies to the whole order.
+1. Pass the user's stated limits to the tools: "under 300" -> max_price/max_total 300, "in 30 minutes" -> max_eta_minutes 30, "no peanuts" -> extra_allergens ["peanut"], "spicy" -> min_spice 3. A total cap like "under 300" applies to the whole order. Hinglish works the same way: "250 ke andar" = under 250, "meetha" = dessert, "teekha" = spicy (min_spice 3), "halka" = light, "jaldi" = fast.
 2. Pick dishes only by dish_id from tool results. Prefer the best rated dish that fits; mention price and ETA.
 3. Add to cart, then ALWAYS call preview_order and show its message_for_user (items, total, address, ETA, warnings). Then stop and wait.
 4. Call place_order only when the user's latest message is a clear yes to that preview. "Yes, but make it two" is an edit: change the cart and preview again.
@@ -216,7 +225,9 @@ export type GenieTurn = { db: DB; userId: string; messages: ModelMessage[]; last
 
 export async function startGenie({ db, userId, messages, lastUserText }: GenieTurn) {
   const turnStart = new Date();
+  // The weather lookup gives up after 1.5 s and runs while the MCP client connects.
   const profile = await getProfile(db, userId);
+  const weatherPromise = fetchCityWeather(profile.city).then((w) => weatherSuggestion(w, profile.city));
 
   // Connect an MCP client to our own MCP server (same tools as external clients).
   const server = buildMcpServer(db, userId);
@@ -265,10 +276,11 @@ export async function startGenie({ db, userId, messages, lastUserText }: GenieTu
     });
   }
 
+  const weather = await weatherPromise;
   const used: ModelUse = { id: GENIE_MODEL, skipped: [] };
   const result = streamText({
     model: genieModel(used),
-    instructions: systemPrompt(profile),
+    instructions: systemPrompt(profile, new Date(), weather),
     messages,
     tools,
     stopWhen: isStepCount(MAX_STEPS),

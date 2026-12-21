@@ -98,3 +98,18 @@ describe("restaurant text is treated as data", () => {
     }
   });
 });
+
+describe("Hinglish searches", () => {
+  it('"kuch teekha chahiye" finds only spicy dishes (spice 3+)', async () => {
+    const userId = await makeUser({ diet: "veg", allergens: [], city: "Mumbai" });
+    const results = await allResults(userId, { query: "kuch teekha chahiye", max_price: 250 });
+    expect(results.length).toBeGreaterThan(0);
+    for (const r of results) for (const d of r.top_dishes) expect(dishById.get(d.dish_id)!.spice_level).toBeGreaterThanOrEqual(3);
+  });
+  it('"kuch meetha" finds dessert restaurants', async () => {
+    const userId = await makeUser({ diet: "veg", allergens: [], city: "Delhi" });
+    const results = await allResults(userId, { query: "kuch meetha" });
+    expect(results.length).toBeGreaterThan(0);
+    for (const r of results) expect(r.cuisine).toBe("Desserts");
+  });
+});
