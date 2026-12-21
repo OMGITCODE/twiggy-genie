@@ -15,6 +15,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
           <nav className="mx-auto flex max-w-5xl items-center gap-4 px-4 py-3 text-sm">
             <Link href="/" className="text-lg font-bold text-orange-600">Twiggy Genie</Link>
             <span className="flex-1" />
+            <Link href="/chat" className="hover:underline">Genie</Link>
             <Link href="/profile" className="hover:underline">Profile</Link>
             <Link href="/login" className="hover:underline">Log in</Link>
             <Link href="/signup" className="rounded bg-orange-600 px-3 py-1 text-white hover:bg-orange-700">Sign up</Link>

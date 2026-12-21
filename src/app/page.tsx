@@ -12,8 +12,9 @@ export default async function Home() {
       </p>
       {userId ? (
         <p>
-          You are logged in. Open your <Link className="text-orange-700 underline" href="/profile">profile</Link> to
-          update your diet and allergies or create an MCP token. The Genie chat is coming next.
+          <Link className="rounded bg-orange-600 px-4 py-2 text-white" href="/chat">Chat with Genie</Link>{" "}
+          or open your <Link className="text-orange-700 underline" href="/profile">profile</Link> to update your diet
+          and allergies or create an MCP token.
         </p>
       ) : (
         <p className="space-x-3">
