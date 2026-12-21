@@ -5,6 +5,8 @@
  *   page throws no runtime errors. Then: dish cards and the confirmation card
  *   render (no internal ids visible), Confirm sends a clear yes, a model outage
  *   shows a friendly message with Try again, and the phone layout works.
+ *   Voice: with a fake microphone, speech fills the box but sends nothing by
+ *   itself; with "Read replies aloud" on, Genie's reply goes to a fake speaker.
  *
  * The Genie reply is MOCKED (a canned /api/chat stream in the real streaming
  * format), so the test needs no Gemini key, costs nothing and is repeatable.
@@ -98,7 +100,7 @@ async function main() {
     console.log("ok  chat page: input, suggestions and cart panel");
 
     // Mock Genie: a different canned turn per request. Record what the page sends.
-    const turns = [viewCartTurn, previewTurn, outageTurn];
+    const turns = [viewCartTurn, previewTurn, outageTurn, viewCartTurn];
     const sent: string[] = [];
     await page.route("**/api/chat", (route) => {
       const body = route.request().postDataJSON() as { messages: { parts: { type: string; text?: string }[] }[] };
@@ -153,6 +155,54 @@ async function main() {
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     if (overflow > 1) fail(`page scrolls sideways on a phone (${overflow}px)`);
     console.log("ok  phone layout: cart summary opens the panel, no sideways scrolling");
+
+    // Voice, with a fake microphone and speaker (headless Chromium has neither).
+    // A plain string, so the TypeScript compiler can't add helpers the page doesn't have.
+    await page.addInitScript(`
+      window.__spoken = [];
+      function FakeRecognition() { this.lang = ""; this.onresult = null; this.onend = null; this.onerror = null; }
+      FakeRecognition.prototype.start = function () {
+        var self = this;
+        window.__micLang = this.lang;
+        setTimeout(function () {
+          var result = [{ transcript: "two masala dosas please" }];
+          result.isFinal = true;
+          if (self.onresult) self.onresult({ resultIndex: 0, results: [result] });
+          if (self.onend) self.onend();
+        }, 100);
+      };
+      FakeRecognition.prototype.stop = function () { if (this.onend) this.onend(); };
+      FakeRecognition.prototype.abort = FakeRecognition.prototype.stop;
+      window.SpeechRecognition = FakeRecognition; // newer Chromium also has the unprefixed name
+      window.webkitSpeechRecognition = FakeRecognition;
+      Object.defineProperty(window, "speechSynthesis", {
+        configurable: true,
+        value: { speak: function (u) { window.__spoken.push(u.text); }, cancel: function () {}, getVoices: function () { return []; } },
+      });
+    `);
+    await page.setViewportSize({ width: 1280, height: 860 });
+    await page.reload();
+    const mic = page.getByRole("button", { name: "Speak your order" });
+    await mic.waitFor({ timeout: 15_000 });
+    const sentBefore = sent.length;
+    await mic.click();
+    await page.getByText("Nothing is sent until you do").waitFor({ timeout: 5_000 }).catch(async () => {
+      const note = await page.getByRole("status").allInnerTexts();
+      const box = await page.getByLabel("Message to Genie").inputValue();
+      fail(`no voice note; status=${JSON.stringify(note)} box="${box}"`);
+    });
+    if ((await page.getByLabel("Message to Genie").inputValue()) !== "two masala dosas please") fail("speech did not fill the message box");
+    if (sent.length !== sentBefore) fail("speech sent a message by itself");
+    if ((await page.evaluate(() => (window as unknown as { __micLang: string }).__micLang)) !== "en-IN") fail("mic not in Indian English");
+    console.log("ok  voice input fills the box (en-IN) and sends nothing by itself");
+
+    await page.getByLabel("Read replies aloud").check();
+    await page.getByRole("button", { name: "Send" }).click();
+    await page.waitForFunction(() => ((window as unknown as { __spoken: string[] }).__spoken ?? []).length > 0, null, { timeout: 15_000 });
+    const spoken = await page.evaluate(() => (window as unknown as { __spoken: string[] }).__spoken);
+    if (!spoken[0].includes("Mocked Genie reply")) fail(`read aloud spoke "${spoken[0]}"`);
+    console.log("ok  'Read replies aloud' speaks Genie's reply");
+    if (errors.length) fail(`browser errors: ${errors.join(" | ")}`);
     if (errors.length) fail(`browser errors: ${errors.join(" | ")}`);
     console.log("UI smoke passed");
   } finally {

@@ -105,6 +105,7 @@ npm run ui:smoke              # headless browser test (first time: npx playwrigh
 | G2 Preference memory: `get_past_orders` (recent orders + favourites, each re-checked against today's diet, allergies and open restaurants) and `reorder` (fills the cart only; preview and yes still needed) | Done (day 2) |
 | G3 Live order status: Server-Sent Events at `GET /api/orders/<id>/stream`, shown as a progress bar in the chat's cart panel; falls back to polling every 5s | Done (day 2) |
 | Bonus: Hinglish (replies in Hinglish when the user writes Hinglish) | Done |
+| Bonus: voice ordering: a mic button (Indian English or Hindi) writes what you say into the message box, and "Read replies aloud" speaks Genie's replies. Uses the browser's built-in speech, no extra service | Done (day 3) |
 | Bonus: time-of-day suggestions (breakfast, lunch, evening snack, dinner, late night in India time) | Done (day 2) |
 | `/api/health` | Done (day 1) |
 
@@ -118,6 +119,11 @@ npm run ui:smoke              # headless browser test (first time: npx playwrigh
   place an order.
 - The confirmation card's **Confirm** button sends "Yes, place the order", so it goes through the same
   check. Only the newest preview has live buttons.
+- **Voice:** tap 🎤 and speak (English (India) or Hindi; Hinglish works in English mode). The words go
+  into the message box and are **not sent by themselves**: you read them and press Send, so a misheard
+  "yes" can't place an order, and a spoken yes passes the same check as a typed one. Tick "Read replies
+  aloud" to hear Genie. Works in Chrome, Edge and Safari; Firefox has no speech recognition, so the mic
+  button is hidden there.
 - **Model fallback:** `GENIE_MODEL` (default `gemini-3.8-flash`), then `GENIE_FALLBACK_MODELS`
   (`gemini-3.6-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`). A model is skipped when it
   answers 429 (quota) or 5xx, or says nothing for 20 seconds. If all fail, the chat says nothing was
@@ -134,7 +140,7 @@ Five kinds of checks. Only the first two go through the Genie agent and a real m
 | Additional agent eval | Our 10 harder cases ([`evals/extra-intents.json`](evals/extra-intents.json)) through `/api/chat` | `npm run eval` | Yes (Gemini) |
 | Deterministic regression tests | Vitest against a real Postgres, including 20 targeted regression cases over a real MCP client (in-process transport) | `npm test` | No |
 | Direct MCP integration test | Official MCP SDK client over HTTP: full order, replay refused, cancel, another user can't see it | `npm run mcp:smoke` | No |
-| Browser smoke test | Headless Chromium: sign up, log in, chat with a **mocked** Genie stream, cart refresh, dish and confirmation cards, Confirm by keyboard sends a clear yes, outage message, phone layout, no runtime errors | `npm run ui:smoke` | No |
+| Browser smoke test | Headless Chromium: sign up, log in, chat with a **mocked** Genie stream, cart refresh, dish and confirmation cards, Confirm by keyboard sends a clear yes, outage message, phone layout, voice with a fake microphone and speaker, no runtime errors | `npm run ui:smoke` | No |
 
 CI (`.github/workflows/ci.yml`) runs typecheck, lint, `npm test`, build, `mcp:smoke` and `ui:smoke` on
 every push and PR, against its own throwaway Postgres. It never touches the production database and
@@ -214,7 +220,7 @@ npm run eval -- http://localhost:3000          # another deployment
 npm run eval -- --readme                       # rewrite the "Latest results" table from latest.json
 ```
 
-### What `npm test` covers (219 tests, all passing; `npm run test:report` saves the count for `/evals`)
+### What `npm test` covers (225 tests, all passing; `npm run test:report` saves the count for `/evals`)
 
 - diet and allergen rules, ETA, text matching, the injection sanitizer (including reworded attacks);
 - search never returns a closed restaurant or a dish that breaks the user's diet or allergies, in all 6 cities;
@@ -233,6 +239,7 @@ npm run eval -- --readme                       # rewrite the "Latest results" ta
 - Genie's yes-check (34 phrases) and its place_order gate against the database; the 20s model deadline;
 - memory: past orders and favourites re-checked against today's rules; reorder never places an order;
 - live tracking: SSE, no EventSource, reconnects, 3 failures then polling, cancel and delivery;
+- voice: interim and final speech text, error messages, rupees read as words, ids never spoken;
 - the eval grader's negative fixtures, and the `/evals` data (both result formats, ids removed);
 - 20 regression cases from the review over a real MCP client (`tests/regression.test.ts`).
 
@@ -260,6 +267,7 @@ AI tools are allowed in this round; this log records where they helped and how t
 
 | Date | Tool | What it helped with | How I checked it |
 |---|---|---|---|
+| 21 Dec | Claude | Voice ordering (Web Speech API): mic input that only fills the box, optional read-aloud | Unit tests with a fake microphone and speaker; the browser test drives a fake mic and checks nothing is sent by itself. It also caught the new mic button making the phone page scroll sideways, fixed |
 | 21 Dec | Claude | Second review: inline limits saved under the same cart lock (the old order made a correct `expected_cart_version` fail), grader checks one question / explicit alternative consent / real preview and challenge ids, chat UI cards, phone layout, outage message, `/evals` page, screenshots | Wrote the inline-limit tests first: 7 of 11 failed on the old code, all pass now. Checked the new question rule against Genie's real replies from earlier runs (it wrongly failed "What are you in the mood for? A meal, a snack, or a cuisine?", so a choice list now counts as part of its question). 219 tests, MCP and UI smoke tests pass |
 | 21 Dec | Claude | Fixes from a code review: profile change invalidates previews, stricter yes-check, grader v2 with negative fixtures, request_id retry safety, SSE fallback, mocked-chat browser test, CI, 20 regression cases | Wrote a failing case for each fix first where possible; 171 tests pass; CI on GitHub; the regression suite found 3 reworded injections the filter missed |
 | 21 Dec | Claude | Preference memory tools, SSE live tracking, time-of-day suggestions, Playwright smoke test | Ran the new tests (105 pass), watched an order stream from PLACED to OUT_FOR_DELIVERY, the smoke test found and confirmed the chat crash fix |
