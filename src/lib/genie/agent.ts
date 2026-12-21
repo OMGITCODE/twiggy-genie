@@ -167,6 +167,8 @@ export async function startGenie({ db, userId, messages, lastUserText }: GenieTu
     tools,
     stopWhen: isStepCount(MAX_STEPS),
     temperature: 0,
+    // Tool picking needs little deep thought; low thinking keeps each step fast.
+    providerOptions: { google: { thinkingConfig: { thinkingLevel: (process.env.GENIE_THINKING ?? "low") as "low" } } },
     onFinish: async () => {
       await client.close();
       await server.close();

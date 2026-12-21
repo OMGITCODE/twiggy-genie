@@ -10,7 +10,8 @@ import { bearerFrom, resolveToken } from "@/lib/auth/tokens";
 import { GENIE_MODEL, describeGenieError, startGenie } from "@/lib/genie/agent";
 import { errorResponse, json, readJson } from "@/lib/http";
 
-export const maxDuration = 60;
+// A turn can take several model + tool steps; allow up to 5 minutes (Vercel fluid compute limit).
+export const maxDuration = 300;
 
 export async function POST(req: Request) {
   try {
