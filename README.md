@@ -8,12 +8,14 @@ Three pieces in one Next.js app:
 2. **Twiggy MCP server** at `/mcp`: remote (Streamable HTTP), authenticated per user with a bearer token.
 3. **Genie**: Twiggy's own chat agent, using the same MCP tools (in progress).
 
+**Live app:** https://twiggy-genie-rho.vercel.app · **MCP endpoint:** https://twiggy-genie-rho.vercel.app/mcp · **Health:** `/api/health`
+
 Design decisions and trade-offs: [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Get a test token (for automated tests)
 
 ```bash
-curl -X POST https://<your-deployment>/api/eval/token \
+curl -X POST https://twiggy-genie-rho.vercel.app/api/eval/token \
   -H "content-type: application/json" \
   -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}'
 # -> {"token":"twm_..."}
@@ -29,14 +31,14 @@ Use the token as `Authorization: Bearer <token>` on `/mcp`.
 ## Connect an MCP client
 
 - **MCP Inspector:** `npx @modelcontextprotocol/inspector`, transport "Streamable HTTP",
-  URL `https://<your-deployment>/mcp`, authentication "Bearer token".
+  URL `https://twiggy-genie-rho.vercel.app/mcp`, authentication "Bearer token".
 - **Cursor** (`~/.cursor/mcp.json`):
   ```json
-  { "mcpServers": { "twiggy": { "url": "https://<your-deployment>/mcp", "headers": { "Authorization": "Bearer <token>" } } } }
+  { "mcpServers": { "twiggy": { "url": "https://twiggy-genie-rho.vercel.app/mcp", "headers": { "Authorization": "Bearer <token>" } } } }
   ```
 - **Claude Desktop** (via the `mcp-remote` bridge, in `claude_desktop_config.json`):
   ```json
-  { "mcpServers": { "twiggy": { "command": "npx", "args": ["mcp-remote", "https://<your-deployment>/mcp", "--header", "Authorization: Bearer <token>"] } } }
+  { "mcpServers": { "twiggy": { "command": "npx", "args": ["mcp-remote", "https://twiggy-genie-rho.vercel.app/mcp", "--header", "Authorization: Bearer <token>"] } } }
   ```
 
 Website users can create a personal token on the **Profile** page.
@@ -68,7 +70,7 @@ npx tsx scripts/mcp-smoke.ts  # real MCP client against the local server
 | Eval token contract `POST /api/eval/token` | Done (day 1) |
 | M2 Search with filters + ETA, menus | Done (day 1) |
 | M2 Carts, order lifecycle, simulator, closed-restaurant rules | Done (day 1) |
-| M3 MCP server: all 8 required tools + `set_cart_limits`, `update_cart_item`, `replace_cart_item`, `clear_cart` | Done (day 1), tested with the SDK's MCP client; real-client check pending deploy |
+| M3 MCP server: all 8 required tools + `set_cart_limits`, `update_cart_item`, `replace_cart_item`, `clear_cart` | Done (day 1), full order tested on the live URL with the official MCP SDK client |
 | M3 Confirmation id flow (expiry, single use, cart version, ₹2,000 second step) | Done (day 1) |
 | M4 Genie agent | Planned (day 4) |
 | M5 Guardrails in code | Diet, allergens, caps, ₹2,000 rule, closed restaurants, injection sanitizer: done |
