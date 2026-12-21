@@ -39,6 +39,7 @@ export async function POST(req: Request) {
           if (part.type === "finish") {
             return {
               model: used.id,
+              skippedModels: used.skipped, // e.g. "gemini-3.8-flash 429" when a busy model was skipped
               latencyMs: Date.now() - started,
               inputTokens: part.totalUsage.inputTokens,
               outputTokens: part.totalUsage.outputTokens,

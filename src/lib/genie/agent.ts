@@ -105,7 +105,9 @@ export async function startWithDeadline(
  * (429/5xx) or it gives no answer within 20s, the same request goes to the next
  * model in FALLBACK_MODELS. `used.id` records which model actually answered.
  */
-export function genieModel(used: { id: string }) {
+export type ModelUse = { id: string; skipped: string[] };
+
+export function genieModel(used: ModelUse) {
   return wrapLanguageModel({
     model: google(GENIE_MODEL),
     middleware: {
@@ -122,6 +124,7 @@ export function genieModel(used: { id: string }) {
           } catch (e) {
             const status = (e as { statusCode?: number }).statusCode;
             tried.push(`${id}: ${status ?? ""} ${(e as Error).message?.slice(0, 80)}`);
+            if (!used.skipped.includes(`${id} ${status ?? "?"}`)) used.skipped.push(`${id} ${status ?? "?"}`);
             console.warn(`[genie] ${tried.at(-1)}`);
             last = e;
           }
@@ -226,7 +229,7 @@ export async function startGenie({ db, userId, messages, lastUserText }: GenieTu
     });
   }
 
-  const used = { id: GENIE_MODEL };
+  const used: ModelUse = { id: GENIE_MODEL, skipped: [] };
   const result = streamText({
     model: genieModel(used),
     instructions: systemPrompt(profile),
