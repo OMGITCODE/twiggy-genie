@@ -70,13 +70,16 @@ npx tsx scripts/mcp-smoke.ts  # real MCP client against the local server
 | Eval token contract `POST /api/eval/token` | Done (day 1) |
 | M2 Search with filters + ETA, menus | Done (day 1) |
 | M2 Carts, order lifecycle, simulator, closed-restaurant rules | Done (day 1) |
-| M3 MCP server: all 8 required tools + `set_cart_limits`, `update_cart_item`, `replace_cart_item`, `clear_cart` | Done (day 1), full order tested on the live URL with the official MCP SDK client |
+| M3 MCP server: all 8 required tools + `set_cart_limits`, `update_cart_item`, `replace_cart_item`, `clear_cart`, `get_past_orders`, `reorder` | Done (day 1), full order tested on the live URL with the official MCP SDK client |
 | M3 Confirmation id flow (expiry, single use, cart version, ₹2,000 second step) | Done (day 1) |
 | M4 Genie agent (multi-turn edits, one clarifying question, always a preview, places only after "yes") | Done (day 1), see Evals |
 | M5 Guardrails in code | Diet, allergens, caps, ₹2,000 rule, closed restaurants, injection sanitizer: done |
 | M6 Evals (`npm run eval`, 50 intents, graded from real orders) | Done (day 1), results below |
 | G1 Streaming chat with a visible tool trace | Done |
-| G3 Live order status (cart panel polls every 5s while an order is active) | Polling done, SSE planned |
+| G2 Preference memory: `get_past_orders` (recent orders + favourites, each re-checked against today's diet, allergies and open restaurants) and `reorder` (fills the cart only; preview and yes still needed) | Done (day 2) |
+| G3 Live order status: Server-Sent Events at `GET /api/orders/<id>/stream`, shown as a progress bar in the chat's cart panel; falls back to polling every 5s | Done (day 2) |
+| Bonus: Hinglish (replies in Hinglish when the user writes Hinglish) | Done |
+| Bonus: time-of-day suggestions (breakfast, lunch, evening snack, dinner, late night in India time) | Done (day 2) |
 | `/api/health` | Done (day 1) |
 
 ## Evals
@@ -152,7 +155,7 @@ Results are written to `evals/results/latest.json` and `latest.md`.
 
 ## Tests
 
-`npm test` runs 96 tests against a real Postgres database:
+`npm test` runs 105 tests against a real Postgres database:
 
 - diet and allergen rules, ETA, text matching, the injection sanitizer (including reworded attacks);
 - search never returns a closed restaurant or a dish that breaks the user's diet or allergies, in all 6 cities;
@@ -162,7 +165,12 @@ Results are written to `evals/results/latest.json` and `latest.md`.
 - the ₹2,000 rule (₹2,000 is normal, above needs a challenge id), default budget is a warning only;
 - user isolation: user B can't place, see, track or cancel anything of user A;
 - lifecycle: cancel before dispatch, stays cancelled, can't cancel once out for delivery;
-- Genie's yes-check (what counts as a clear yes) and the 20s model deadline.
+- Genie's yes-check (what counts as a clear yes) and the 20s model deadline;
+- memory: past orders and favourites, reorder never places an order, a new allergy blocks a reorder, other users' orders are not found;
+- time-of-day meal slots in India time.
+
+`npm run ui:smoke` drives the website in headless Chromium (sign up, profile, chat page, cart API). It caught a
+real bug: the chat page crashed after the first message in new Chrome versions (fixed 21 Dec).
 
 `npm run mcp:smoke` runs a full order over MCP with the official SDK client (search, menu, add, edit,
 preview, place, replay attempt, track, cancel).
@@ -173,6 +181,7 @@ AI tools are allowed in this round; this log records where they helped and how t
 
 | Date | Tool | What it helped with | How I checked it |
 |---|---|---|---|
+| 21 Dec | Claude | Preference memory tools, SSE live tracking, time-of-day suggestions, Playwright smoke test | Ran the new tests (105 pass), watched an order stream from PLACED to OUT_FOR_DELIVERY, the smoke test found and confirmed the chat crash fix |
 | 21 Dec | Claude | Genie agent (AI SDK + Gemini over in-memory MCP), consent check, chat UI, model fallback, eval harness and the 10 extra eval cases | Ran 50 intents live, read the transcripts of every tricky case, fixed the language bug and the missing ₹2,000 case they showed |
 | 21 Dec | Claude | Cart, checkout transaction, order simulator, remaining MCP tools and their tests | Read the transaction code line by line, ran the concurrency and isolation tests, ran a full MCP order |
 | 21 Dec | Claude | Dataset analysis (injections, impossible intents, duplicate dish names), plan, day-1 scaffold: schema, seed, auth, eval token, search/menu, MCP endpoint | Read every file, ran 59 tests, tested the MCP endpoint with a real MCP client |

@@ -167,12 +167,22 @@ browser /chat --(useChat, streamed)--> /api/chat --> streamText (Gemini)
   returns 429/5xx or produces no output within 20s. The answering model and any skipped models are sent
   in each reply's metadata, and the evals report them.
 
+- **Memory.** `get_past_orders` and `reorder` reuse past orders as the memory (nothing new is stored).
+  Every past dish is checked again against today's profile, so a new allergy blocks a reorder.
+- **Time of day.** The prompt gets the meal slot in India time (breakfast, lunch, evening snack,
+  dinner, late night), and Genie uses it only when the user gives no food at all.
+
 ## 7. Order simulator
 
 Status is derived from planned timestamps saved when the order is placed
 (PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED), scaled by `ORDER_SIM_SPEED`.
 No background worker is needed, which suits serverless hosting. Cancellation is stored and
 allowed only before OUT_FOR_DELIVERY.
+
+Live status (G3): `GET /api/orders/<id>/stream` sends Server-Sent Events. Every 2s it recomputes the
+status and sends an event only when the status or minutes left change, then `done` at DELIVERED or
+CANCELLED. A connection lasts about 50s (serverless limit) and the browser's EventSource reconnects
+by itself. If SSE fails three times in a row, the page switches to polling every 5s.
 
 ## 8. Trade-offs
 

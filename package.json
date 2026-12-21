@@ -13,7 +13,8 @@
     "test": "vitest run",
     "vercel-build": "tsx scripts/seed.ts && next build",
     "mcp:smoke": "tsx scripts/mcp-smoke.ts",
-    "eval": "tsx scripts/eval.ts"
+    "eval": "tsx scripts/eval.ts",
+    "ui:smoke": "tsx scripts/ui-smoke.ts"
   },
   "dependencies": {
     "@ai-sdk/google": "^4.0.147",
