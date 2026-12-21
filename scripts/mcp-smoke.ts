@@ -27,12 +27,27 @@ async function main() {
     ["get_menu", { restaurant_id: "R001" }],
     ["get_menu", { restaurant_id: "R007" }],
     ["search_restaurants", { query: "Spice House 7" }],
+    ["add_to_cart", { dish_id: "D0007", quantity: 1 }],
+    ["update_cart_item", { dish_id: "D0007", quantity: 2 }],
+    ["view_cart", {}],
   ] as const) {
     const r = await client.callTool({ name, arguments: args });
     const s = r.structuredContent as Record<string, unknown> | undefined;
     console.log(`\n== ${name} ${JSON.stringify(args)} isError=${r.isError ?? false}`);
     console.log(JSON.stringify(s ?? r.content).slice(0, 900));
   }
+  // Full checkout: preview -> place -> track -> cancel, plus a replay attempt.
+  const call = async (name: string, args: Record<string, unknown>) => {
+    const r = await client.callTool({ name, arguments: args });
+    const body = (r.structuredContent ?? JSON.parse((r.content as { text: string }[])[0].text)) as Record<string, unknown>;
+    console.log(`\n== ${name} isError=${r.isError ?? false}\n${JSON.stringify(body).slice(0, 400)}`);
+    return body;
+  };
+  const preview = await call("preview_order", {});
+  const order = await call("place_order", { confirmation_id: preview.confirmation_id });
+  await call("place_order", { confirmation_id: preview.confirmation_id }); // replay must fail
+  await call("track_order", {});
+  await call("cancel_order", { order_id: order.order_id });
   await client.close();
 }
 main().catch((e) => {
