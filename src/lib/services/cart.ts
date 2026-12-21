@@ -6,9 +6,9 @@
  * Every successful change bumps `version`; an older preview is then stale.
  * If a change would break a rule, nothing is written and the old cart stays.
  */
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import type { DB, Queryable, Tx } from "@/db/client";
-import { cartItems, carts, dishes, restaurants, type Dish, type Restaurant } from "@/db/schema";
+import { cartItems, cartRequests, carts, dishes, restaurants, type Dish, type Restaurant } from "@/db/schema";
 import { checkDishForUser, mergeAllergens, normalizeAllergens } from "@/lib/domain/diet";
 import { etaMinutes } from "@/lib/domain/eta";
 import { AppError } from "@/lib/errors";
@@ -172,14 +172,35 @@ async function tightenLimits(db: DB, userId: string, inline: InlineLimits | unde
  * Runs one cart change: lock, check the optional expected version, let
  * `change` compute the new lines, validate the whole new cart, then write.
  */
+/** Optional retry key: the same request_id for the same operation changes the cart only once. */
+export type Idempotency = { requestId?: string; operation: string };
+
 export async function mutateCart(
   db: DB,
   userId: string,
   expectedVersion: number | undefined,
   change: (lines: Map<string, Line>, cart: CartRow, ctx: UserContext, tx: Tx) => Promise<void>,
+  idem?: Idempotency,
 ) {
   return db.transaction(async (tx) => {
     const cart = await lockCart(tx, userId);
+    const requestId = idem?.requestId?.trim();
+    if (requestId) {
+      // Checked before the version check, so a retry that carries the ORIGINAL
+      // expected_cart_version is recognised as a retry, not as a stale request.
+      const [seen] = await tx
+        .select()
+        .from(cartRequests)
+        .where(and(eq(cartRequests.userId, userId), eq(cartRequests.requestId, requestId)))
+        .limit(1);
+      if (seen) {
+        if (seen.operation !== idem!.operation) {
+          throw new AppError("VALIDATION_ERROR", `request_id ${requestId} was already used for ${seen.operation}. Use a new request_id for a new change.`);
+        }
+        const ctx = await loadUserContext(tx, userId);
+        return { ...(await buildCartView(tx, cart, ctx)), replayed: true };
+      }
+    }
     if (expectedVersion != null && expectedVersion !== cart.version) {
       throw new AppError("CART_CHANGED", `The cart changed (now version ${cart.version}). Call view_cart and try again.`, { cart_version: cart.version }, 409);
     }
@@ -203,7 +224,8 @@ export async function mutateCart(
       .set({ restaurantId, version: cart.version + 1, updatedAt: new Date() })
       .where(eq(carts.id, cart.id))
       .returning();
-    return buildCartView(tx, updated, ctx);
+    if (requestId) await tx.insert(cartRequests).values({ userId, requestId, operation: idem!.operation });
+    return { ...(await buildCartView(tx, updated, ctx)), replayed: false };
   });
 }
 
@@ -238,7 +260,11 @@ export async function assertCanAdd(tx: Tx, dish: Dish, ctx: UserContext, lines: 
   }
 }
 
-export async function addToCart(db: DB, userId: string, input: { dish_id: string; quantity?: number; expected_cart_version?: number } & InlineLimits) {
+export async function addToCart(
+  db: DB,
+  userId: string,
+  input: { dish_id: string; quantity?: number; expected_cart_version?: number; request_id?: string } & InlineLimits,
+) {
   await tightenLimits(db, userId, input);
   const qty = input.quantity ?? 1;
   return mutateCart(db, userId, input.expected_cart_version, async (lines, _cart, ctx, tx) => {
@@ -248,7 +274,7 @@ export async function addToCart(db: DB, userId: string, input: { dish_id: string
     const quantity = (existing?.quantity ?? 0) + qty;
     if (quantity > MAX_QUANTITY) throw new AppError("VALIDATION_ERROR", `At most ${MAX_QUANTITY} of one dish per order.`);
     lines.set(dish.id, { dish, quantity });
-  });
+  }, { requestId: input.request_id, operation: "add_to_cart" });
 }
 
 /** Sets the final quantity (0 removes). Absolute, so a retried call does no harm. */

@@ -69,7 +69,7 @@ export async function pastOrders(db: DB, userId: string, limit = 5) {
  * is left unchanged and the error names that dish. It never places an order:
  * preview_order and the user's yes are still needed.
  */
-export async function reorder(db: DB, userId: string, input: { order_id: string; expected_cart_version?: number }) {
+export async function reorder(db: DB, userId: string, input: { order_id: string; expected_cart_version?: number; request_id?: string }) {
   const [past] = await db
     .select()
     .from(orders)
@@ -87,5 +87,5 @@ export async function reorder(db: DB, userId: string, input: { order_id: string;
       if (quantity > MAX_QUANTITY) throw new AppError("VALIDATION_ERROR", `At most ${MAX_QUANTITY} of one dish per order.`);
       lines.set(dish.id, { dish, quantity });
     }
-  });
+  }, { requestId: input.request_id, operation: `reorder:${input.order_id.trim()}` });
 }

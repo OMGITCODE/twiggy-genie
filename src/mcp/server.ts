@@ -19,6 +19,12 @@ const expectedVersion = z
   .int()
   .optional()
   .describe("Optional: the cart_version you last saw. If the cart changed since, the call is refused with CART_CHANGED");
+const requestId = z
+  .string()
+  .min(8)
+  .max(64)
+  .optional()
+  .describe("Optional retry key. Send the same request_id when retrying the same change (for example after a timeout); the cart changes only once. Use a new one for a new change");
 const inlineLimits = {
   max_total: z.number().int().positive().optional().describe("The user's spending cap in rupees for this order, if they stated one. Can only lower an existing cap"),
   extra_allergens: z.array(z.string()).optional().describe('Extra things to avoid for this order, e.g. ["peanut"]. Added to the profile allergies'),
@@ -162,6 +168,7 @@ export function buildMcpServer(db: DB, userId: string): McpServer {
         dish_id: z.string().max(10).describe("Dish id such as D0001"),
         quantity: z.number().int().min(1).max(50).optional().describe("How many to add (default 1)"),
         expected_cart_version: expectedVersion,
+        request_id: requestId,
         ...inlineLimits,
       },
       outputSchema: cartSchema,
@@ -370,7 +377,7 @@ export function buildMcpServer(db: DB, userId: string): McpServer {
       title: "Order a past order again",
       description:
         "Put the items of a past order back in the cart, same quantities, with every normal cart rule. All or nothing: if one dish can't be ordered now (new allergy, closed), the cart is unchanged and the error says which. Does NOT place the order: call preview_order and wait for the user's yes.",
-      inputSchema: { order_id: z.string().max(40), expected_cart_version: expectedVersion },
+      inputSchema: { order_id: z.string().max(40), expected_cart_version: expectedVersion, request_id: requestId },
       outputSchema: cartSchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },

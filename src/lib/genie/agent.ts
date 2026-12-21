@@ -226,12 +226,18 @@ export async function startGenie({ db, userId, messages, lastUserText }: GenieTu
   const { tools: mcpTools } = await client.listTools();
 
   const tools: ToolSet = {};
+  let lastCartVersion: number | null = null;
   for (const t of mcpTools) {
     tools[t.name] = dynamicTool({
       description: t.description ?? t.name,
       inputSchema: jsonSchema(t.inputSchema as Parameters<typeof jsonSchema>[0]),
-      execute: async (input) => {
-        const args = (input ?? {}) as Record<string, unknown>;
+      execute: async (input, { toolCallId }) => {
+        const args = { ...((input ?? {}) as Record<string, unknown>) };
+        // Retry safety: the tool call id is the request_id, so if this exact call
+        // is ever executed twice the cart still changes once. reorder also gets the
+        // cart version Genie last saw, so it can't apply on top of a changed cart.
+        if (t.name === "add_to_cart" || t.name === "reorder") args.request_id ??= `genie_${toolCallId}`;
+        if (t.name === "reorder" && lastCartVersion != null) args.expected_cart_version ??= lastCartVersion;
         if (t.name === "place_order") {
           if (!(await placeOrderAllowed(db, userId, args, lastUserText, turnStart))) {
             return {
@@ -245,6 +251,8 @@ export async function startGenie({ db, userId, messages, lastUserText }: GenieTu
           }
         }
         const res = await client.callTool({ name: t.name, arguments: args });
+        const version = (res.structuredContent as { cart_version?: number } | undefined)?.cart_version;
+        if (!res.isError && typeof version === "number") lastCartVersion = version;
         if (res.structuredContent && !res.isError) return res.structuredContent;
         const text = (res.content as { type: string; text?: string }[]).find((c) => c.type === "text")?.text ?? "{}";
         try {

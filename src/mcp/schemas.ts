@@ -31,6 +31,7 @@ export const appliedRulesSchema = z.object({
 });
 
 export const cartSchema = {
+  replayed: z.boolean().optional().describe("true when this request_id was already applied, so nothing changed this time"),
   cart_version: z.number().describe("Goes up on every change; pass it as expected_cart_version to avoid stale edits"),
   restaurant: z.object({ restaurant_id: z.string(), name: z.string(), is_open: z.boolean() }).nullable(),
   items: z.array(
