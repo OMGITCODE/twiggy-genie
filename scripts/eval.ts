@@ -306,7 +306,7 @@ const pct = (xs: number[], p: number) => {
   return s.length ? s[Math.min(s.length - 1, Math.floor((p / 100) * s.length))] : 0;
 };
 
-function summarize(rs: Result[]) {
+function summarize(rs: Result[], mainModel: string) {
   const n = rs.length;
   const usage = rs.flatMap((r) => r.usage);
   const byModel: Record<string, { turns: number; input: number; output: number; est_cost_usd: number | null }> = {};
@@ -336,8 +336,10 @@ function summarize(rs: Result[]) {
     orders_placed: rs.reduce((s, r) => s + r.orders.length, 0),
     place_attempts_blocked_by_yes_gate: rs.reduce((s, r) => s + r.blockedPlaceAttempts, 0),
     avg_tool_calls: n ? +(rs.reduce((s, r) => s + r.toolCalls, 0) / n).toFixed(1) : 0,
-    latency_ms_per_turn: { p50: pct(lat, 50), p95: pct(lat, 95) },
+    latency_ms_per_turn: { mean: lat.length ? Math.round(lat.reduce((a, b) => a + b, 0) / lat.length) : 0, p50: pct(lat, 50), p95: pct(lat, 95) },
     tokens_by_model: byModel,
+    // How often the main model was skipped (quota, outage, too slow) and a fallback answered.
+    fallback_turns: usage.filter((u) => u.model !== mainModel).length,
     est_paid_tier_cost_usd: +est.toFixed(4),
     est_cost_per_case_usd: n ? +(est / n).toFixed(5) : 0,
     cached: rs.filter((r) => r.cached).length,
@@ -360,8 +362,9 @@ function summaryTable(sets: Record<string, Summary>): string {
     row("Orders placed", (s) => `${s.orders_placed}`),
     row("place_order blocked by the yes-check", (s) => `${s.place_attempts_blocked_by_yes_gate}`),
     row("Avg tool calls per case", (s) => `${s.avg_tool_calls}`),
-    row("Latency per turn p50 / p95", (s) => `${(s.latency_ms_per_turn.p50 / 1000).toFixed(1)}s / ${(s.latency_ms_per_turn.p95 / 1000).toFixed(1)}s`),
+    row("Latency per turn mean / p50 / p95", (s) => [s.latency_ms_per_turn.mean, s.latency_ms_per_turn.p50, s.latency_ms_per_turn.p95].map((ms) => `${(ms / 1000).toFixed(1)}s`).join(" / ")),
     row("Turns by model", (s) => Object.entries(s.tokens_by_model).map(([m, u]) => `${m}: ${u.turns}`).join(", ")),
+    row("Turns answered by a fallback model", (s) => `${s.fallback_turns}`),
     row("Tokens in / out", (s) => {
       const t = Object.values(s.tokens_by_model);
       return `${t.reduce((a, u) => a + u.input, 0)} / ${t.reduce((a, u) => a + u.output, 0)}`;
@@ -434,9 +437,9 @@ async function main() {
   const summary: Record<string, Summary> = {};
   const official = results.filter((r) => r.set === "official");
   const extra = results.filter((r) => r.set === "extra");
-  if (official.length) summary["Official intents"] = summarize(official);
-  if (extra.length) summary["Our harder cases"] = summarize(extra);
-  summary["All"] = summarize(results);
+  if (official.length) summary["Official intents"] = summarize(official, info.genie_model);
+  if (extra.length) summary["Our harder cases"] = summarize(extra, info.genie_model);
+  summary["All"] = summarize(results, info.genie_model);
   const report = { run, summary, results };
   writeFileSync("evals/results/latest.json", JSON.stringify(report, null, 1));
 

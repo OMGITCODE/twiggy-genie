@@ -14,7 +14,8 @@
     "vercel-build": "tsx scripts/seed.ts && next build",
     "mcp:smoke": "tsx scripts/mcp-smoke.ts",
     "eval": "tsx scripts/eval.ts",
-    "ui:smoke": "tsx scripts/ui-smoke.ts"
+    "ui:smoke": "tsx scripts/ui-smoke.ts",
+    "test:report": "vitest run --reporter=default --reporter=json --outputFile=.vitest-report.json && tsx scripts/test-summary.mts"
   },
   "dependencies": {
     "@ai-sdk/google": "^4.0.147",
