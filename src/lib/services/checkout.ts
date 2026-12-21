@@ -129,6 +129,11 @@ export async function placeOrder(db: DB, userId: string, input: { confirmation_i
     const total = totalOf(lines);
     const snapshot = conf.snapshot as Snapshot;
     if (total !== conf.total) throw new AppError("CART_CHANGED", "Prices changed since the preview. Call preview_order again.", {}, 409);
+    // The order must match what the user saw: same address and ETA as the preview.
+    const etaNow = etaMinutes(lines.map((l) => l.dish.prepMinutes), restaurant, ctx.profile);
+    if (snapshot.delivery_address !== ctx.profile.address || snapshot.eta_minutes !== etaNow) {
+      throw new AppError("CART_CHANGED", "The delivery details changed since the preview. Call preview_order again and show the new summary.", {}, 409);
+    }
 
     // 4. Above ₹2,000: a second, separate confirmation.
     if (conf.highValue) {
