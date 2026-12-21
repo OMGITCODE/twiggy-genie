@@ -1,0 +1,41 @@
+/**
+ * Quick check with a real MCP client: connect with a fresh eval token, list
+ * tools, and call a few of them.
+ *   npx tsx scripts/mcp-smoke.ts [baseUrl]
+ */
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+
+const base = process.argv[2] ?? "http://localhost:3000";
+
+async function main() {
+  const res = await fetch(`${base}/api/eval/token`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ diet: "veg", allergens: ["peanut"], city: "Bengaluru", budget: 500 }),
+  });
+  const { token } = (await res.json()) as { token: string };
+  const client = new Client({ name: "twiggy-smoke", version: "1.0.0" });
+  await client.connect(
+    new StreamableHTTPClientTransport(new URL(`${base}/mcp`), { requestInit: { headers: { Authorization: `Bearer ${token}` } } }),
+  );
+  console.log("instructions present:", Boolean(client.getInstructions()));
+  const { tools } = await client.listTools();
+  console.log("tools:", tools.map((t) => t.name).join(", "));
+  for (const [name, args] of [
+    ["search_restaurants", { query: "spicy", min_spice: 3, max_price: 300, max_eta_minutes: 30 }],
+    ["get_menu", { restaurant_id: "R001" }],
+    ["get_menu", { restaurant_id: "R007" }],
+    ["search_restaurants", { query: "Spice House 7" }],
+  ] as const) {
+    const r = await client.callTool({ name, arguments: args });
+    const s = r.structuredContent as Record<string, unknown> | undefined;
+    console.log(`\n== ${name} ${JSON.stringify(args)} isError=${r.isError ?? false}`);
+    console.log(JSON.stringify(s ?? r.content).slice(0, 900));
+  }
+  await client.close();
+}
+main().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});
