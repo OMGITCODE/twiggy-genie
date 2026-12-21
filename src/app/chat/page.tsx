@@ -6,6 +6,13 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 type CartItem = { dish_id: string; name: string; unit_price: number; quantity: number; line_total: number };
+type Order = {
+  order_id: string;
+  status: string;
+  total: number;
+  minutes_remaining: number;
+  timeline: { status: string; reached: boolean }[];
+};
 type Panel = {
   cart: {
     restaurant: { name: string } | null;
@@ -15,7 +22,7 @@ type Panel = {
     warnings: string[];
     active_limits: { max_total: number | null; blocked_allergens: string[]; diet: string };
   };
-  orders: { order_id: string; status: string; total: number; minutes_remaining: number }[];
+  orders: Order[];
 };
 
 const SUGGESTIONS = [
@@ -75,13 +82,34 @@ export default function ChatPage() {
     const t = setTimeout(refreshPanel, 0);
     return () => clearTimeout(t);
   }, [toolsDone, refreshPanel]);
-  // Poll while an order is on its way.
-  const activeOrder = panel?.orders.some((o) => !["DELIVERED", "CANCELLED"].includes(o.status));
+  // Live tracking: follow the newest active order over Server-Sent Events.
+  // If SSE fails (proxy, old browser), poll every 5s instead.
+  const activeId = panel?.orders.find((o) => !["DELIVERED", "CANCELLED"].includes(o.status))?.order_id;
+  const [sseFailed, setSseFailed] = useState(false);
   useEffect(() => {
-    if (!activeOrder) return;
+    if (!activeId || sseFailed || typeof EventSource === "undefined") return;
+    const es = new EventSource(`/api/orders/${activeId}/stream`);
+    let errors = 0;
+    es.addEventListener("status", (e) => {
+      errors = 0;
+      const order = JSON.parse((e as MessageEvent).data) as Order;
+      setPanel((p) => (p ? { ...p, orders: p.orders.map((o) => (o.order_id === order.order_id ? order : o)) } : p));
+    });
+    es.addEventListener("done", () => es.close());
+    es.onerror = () => {
+      // A normal reconnect after the ~50s connection limit fires one error; several in a row mean SSE is not working.
+      if (++errors >= 3) {
+        es.close();
+        setSseFailed(true);
+      }
+    };
+    return () => es.close();
+  }, [activeId, sseFailed]);
+  useEffect(() => {
+    if (!activeId || !sseFailed) return;
     const id = setInterval(refreshPanel, 5000);
     return () => clearInterval(id);
-  }, [activeOrder, refreshPanel]);
+  }, [activeId, sseFailed, refreshPanel]);
   useEffect(() => {
     // Braces matter: newer browsers make scrollIntoView return a Promise, and an effect may only return a cleanup function.
     bottom.current?.scrollIntoView({ behavior: "smooth" });
@@ -183,11 +211,25 @@ export default function ChatPage() {
         </div>
         {panel && panel.orders.length > 0 && (
           <div className="rounded border bg-white p-4 text-sm">
-            <h2 className="mb-2 font-semibold">Recent orders</h2>
+            <h2 className="mb-2 font-semibold">
+              Recent orders {activeId && <span className="ml-1 text-xs font-normal text-green-700">{sseFailed ? "(refreshing)" : "● live"}</span>}
+            </h2>
             {panel.orders.map((o) => (
-              <div key={o.order_id} className="flex justify-between gap-2">
-                <span className="font-mono text-xs">{o.order_id}</span>
-                <span className={o.status === "CANCELLED" ? "text-neutral-500" : "text-green-700"}>{o.status.replace(/_/g, " ")}</span>
+              <div key={o.order_id} className="mb-2">
+                <div className="flex justify-between gap-2">
+                  <span className="font-mono text-xs">{o.order_id}</span>
+                  <span className={o.status === "CANCELLED" ? "text-neutral-500" : "text-green-700"}>{o.status.replace(/_/g, " ")}</span>
+                </div>
+                {o.order_id === activeId && (
+                  <>
+                    <div className="mt-1 flex gap-1" aria-label="order progress">
+                      {o.timeline.map((t) => (
+                        <span key={t.status} title={t.status} className={`h-1.5 flex-1 rounded ${t.reached ? "bg-green-600" : "bg-neutral-200"}`} />
+                      ))}
+                    </div>
+                    <p className="mt-1 text-xs text-neutral-500">About {o.minutes_remaining} min to go</p>
+                  </>
+                )}
               </div>
             ))}
           </div>
