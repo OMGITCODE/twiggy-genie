@@ -185,7 +185,8 @@ async function shownInEarlierTurn(db: DB, userId: string, confirmationId: string
     .where(and(eq(orderConfirmations.id, confirmationId), eq(orderConfirmations.userId, userId)))
     .limit(1);
   if (!conf) return true; // let the server answer CONFIRMATION_INVALID
-  if (conf.createdAt >= turnStart) return false;
+  if (conf.status !== "active") return false; // a newer preview replaced it: the yes was for something else
+  if (conf.createdAt >= turnStart) return false; // previewed in this same turn: the user hasn't seen it yet
   if (challengeId) {
     if (!conf.challengeExpiresAt) return true; // server will reject the bad challenge
     const issuedAt = new Date(conf.challengeExpiresAt.getTime() - CHALLENGE_TTL_MS);
