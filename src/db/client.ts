@@ -29,3 +29,7 @@ export async function closeDb(): Promise<void> {
   globalForDb.twiggyPool = undefined;
   globalForDb.twiggyDb = undefined;
 }
+
+/** A transaction handle, and "anything you can run queries on". */
+export type Tx = Parameters<Parameters<DB["transaction"]>[0]>[0];
+export type Queryable = DB | Tx;

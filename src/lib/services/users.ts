@@ -4,7 +4,7 @@
 import bcrypt from "bcryptjs";
 import { and, count, eq, gt } from "drizzle-orm";
 import { z } from "zod";
-import type { DB } from "@/db/client";
+import type { DB, Queryable } from "@/db/client";
 import { profiles, users } from "@/db/schema";
 import { DIETS, normalizeAllergens } from "@/lib/domain/diet";
 import { canonicalCity, CITY_CENTRES } from "@/lib/domain/eta";
@@ -103,7 +103,7 @@ export async function evalUsersCreatedRecently(db: DB, ip: string): Promise<numb
   return row?.n ?? 0;
 }
 
-export async function getProfile(db: DB, userId: string) {
+export async function getProfile(db: Queryable, userId: string) {
   const [row] = await db
     .select({
       name: users.name,

@@ -3,7 +3,7 @@
  * their profile and the temporary limits stored on their cart.
  */
 import { eq } from "drizzle-orm";
-import type { DB } from "@/db/client";
+import type { Queryable } from "@/db/client";
 import { carts } from "@/db/schema";
 import { mergeAllergens, type Restrictions } from "@/lib/domain/diet";
 import { getProfile, type UserProfile } from "./users";
@@ -18,7 +18,7 @@ export type UserContext = {
   restrictions: Restrictions;
 };
 
-export async function loadUserContext(db: DB, userId: string): Promise<UserContext> {
+export async function loadUserContext(db: Queryable, userId: string): Promise<UserContext> {
   const profile = await getProfile(db, userId);
   const [cart] = await db
     .select({ maxTotal: carts.maxTotal, extraAllergens: carts.extraAllergens, maxEtaMinutes: carts.maxEtaMinutes })
