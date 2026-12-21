@@ -5,10 +5,23 @@ import { DefaultChatTransport, type UIMessage } from "ai";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { trackOrder } from "@/lib/client/live-order";
+import {
+  ConfirmCard,
+  DishCards,
+  HighValueCard,
+  PlacedCard,
+  ToolCard,
+  dishesFrom,
+  toolError,
+  toolOutput,
+  type ToolPart,
+} from "@/components/chat/ToolViews";
 
 type CartItem = { dish_id: string; name: string; unit_price: number; quantity: number; line_total: number };
 type Order = {
   order_id: string;
+  restaurant_name?: string;
+  placed_at?: string;
   status: string;
   total: number;
   minutes_remaining: number;
@@ -33,45 +46,35 @@ const SUGGESTIONS = [
   "Where is my order?",
 ];
 
-/** One tool call, shown as a small expandable card (the "tool trace"). */
-function ToolCard({ part }: { part: Extract<UIMessage["parts"][number], { type: "dynamic-tool" }> }) {
-  const output = part.state === "output-available" ? (part.output as Record<string, unknown>) : null;
-  const error = output && "error" in output ? (output.error as { code: string; message: string }) : null;
-  const status =
-    part.state === "output-available" ? (error ? `refused: ${error.code}` : "done") : part.state === "output-error" ? "failed" : "running...";
-  return (
-    <details className="my-1 rounded border border-neutral-200 bg-neutral-50 text-xs">
-      <summary className="cursor-pointer px-2 py-1">
-        <span className="font-mono">{part.toolName}</span> <span className={error ? "text-red-600" : "text-neutral-500"}>· {status}</span>
-      </summary>
-      <div className="space-y-1 px-2 pb-2">
-        <div className="font-medium">Input</div>
-        <pre className="overflow-x-auto whitespace-pre-wrap">{JSON.stringify(part.input, null, 1)}</pre>
-        {output && (
-          <>
-            <div className="font-medium">Result</div>
-            <pre className="max-h-48 overflow-auto whitespace-pre-wrap">{JSON.stringify(output, null, 1).slice(0, 3000)}</pre>
-          </>
-        )}
-        {part.state === "output-error" && <pre className="text-red-600">{part.errorText}</pre>}
-      </div>
-    </details>
-  );
+/** The tool results the user acts on: a preview, a ₹2,000 check, or a placed order. */
+function isDecisionPart(p: UIMessage["parts"][number]): p is ToolPart {
+  if (p.type !== "dynamic-tool" || p.state !== "output-available") return false;
+  if (p.toolName === "preview_order") return !toolError(p);
+  if (p.toolName === "place_order") return !toolError(p) || toolError(p)?.code === "HIGH_VALUE_CONFIRMATION_REQUIRED";
+  return false;
 }
 
 export default function ChatPage() {
   const [input, setInput] = useState("");
   const [panel, setPanel] = useState<Panel | null>(null);
   const [loggedOut, setLoggedOut] = useState(false);
+  const [panelError, setPanelError] = useState(false);
+  const [showPanel, setShowPanel] = useState(false); // phones: the cart opens on tap
   const bottom = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
 
   const refreshPanel = useCallback(async () => {
-    const res = await fetch("/api/me/cart");
-    if (res.status === 401) return setLoggedOut(true);
-    if (res.ok) setPanel(await res.json());
+    try {
+      const res = await fetch("/api/me/cart");
+      if (res.status === 401) return setLoggedOut(true);
+      setPanelError(!res.ok);
+      if (res.ok) setPanel(await res.json());
+    } catch {
+      setPanelError(true); // offline or server down: keep the last cart we had
+    }
   }, []);
 
-  const { messages, sendMessage, status, error } = useChat({
+  const { messages, sendMessage, status, error, regenerate, clearError } = useChat({
     transport: new DefaultChatTransport({ api: "/api/chat" }),
     onFinish: () => void refreshPanel(),
   });
@@ -111,11 +114,25 @@ export default function ChatPage() {
     bottom.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
 
+  const busy = status === "streaming" || status === "submitted";
   const send = (text: string) => {
-    if (!text.trim() || status === "streaming" || status === "submitted") return;
+    if (!text.trim() || busy) return;
+    if (error) clearError();
     sendMessage({ text });
     setInput("");
   };
+  const startEdit = () => {
+    setInput("Change my order: ");
+    inputRef.current?.focus();
+  };
+  // Only the newest preview / ₹2,000 check gets live buttons, and only while Genie is waiting for the user.
+  const last = messages.at(-1);
+  const latestDecision = last?.role === "assistant" ? last.parts.filter(isDecisionPart).at(-1) : undefined;
+  const latestPreviewId = messages
+    .flatMap((m) => m.parts)
+    .filter((p): p is ToolPart => isDecisionPart(p) && p.toolName === "preview_order")
+    .at(-1)?.toolCallId;
+  const itemCount = panel?.cart.items.reduce((n, i) => n + i.quantity, 0) ?? 0;
 
   if (loggedOut) {
     return (
@@ -127,8 +144,17 @@ export default function ChatPage() {
 
   return (
     <div className="grid gap-4 md:grid-cols-[1fr_300px]">
-      <section className="flex h-[75vh] flex-col rounded border bg-white">
-        <div className="flex-1 space-y-3 overflow-y-auto p-4">
+      {/* Phones: a one-line cart summary that opens the cart panel. */}
+      <button
+        onClick={() => setShowPanel((v) => !v)}
+        className="flex items-center justify-between rounded border bg-white px-3 py-2 text-sm md:hidden"
+        aria-expanded={showPanel}
+      >
+        <span>🛒 {itemCount ? `${itemCount} item${itemCount > 1 ? "s" : ""} · ₹${panel?.cart.total}` : "Cart empty"}</span>
+        <span className="text-orange-700">{showPanel ? "Hide" : "Show"} cart &amp; orders</span>
+      </button>
+      <section className="flex h-[calc(100dvh-13rem)] min-h-[420px] flex-col rounded border bg-white md:h-[75vh]">
+        <div className="flex-1 space-y-3 overflow-y-auto p-3 sm:p-4">
           {messages.length === 0 && (
             <div className="space-y-2 text-sm text-neutral-600">
               <p>Hi! Tell me what you feel like eating. I&apos;ll check your diet and allergies, and I never order without your yes.</p>
@@ -141,19 +167,38 @@ export default function ChatPage() {
           )}
           {messages.map((m) => (
             <div key={m.id} className={m.role === "user" ? "text-right" : ""}>
-              <div className={`inline-block max-w-[90%] rounded-lg px-3 py-2 text-left text-sm ${m.role === "user" ? "bg-orange-600 text-white" : "bg-neutral-100"}`}>
-                {m.parts.map((part, i) =>
-                  part.type === "text" ? (
-                    <p key={i} className="whitespace-pre-wrap">{part.text}</p>
-                  ) : part.type === "dynamic-tool" ? (
-                    <ToolCard key={i} part={part} />
-                  ) : null,
-                )}
+              <div className={`inline-block max-w-[95%] rounded-lg px-3 py-2 text-left text-sm sm:max-w-[90%] ${m.role === "user" ? "bg-orange-600 text-white" : "bg-neutral-100"}`}>
+                {m.parts.map((part, i) => {
+                  if (part.type === "text") return <p key={i} className="whitespace-pre-wrap">{part.text}</p>;
+                  if (part.type !== "dynamic-tool") return null;
+                  const actions = {
+                    onSend: send,
+                    onEdit: startEdit,
+                    active: part === latestDecision && status === "ready",
+                    replaced: part.toolCallId !== latestPreviewId,
+                  };
+                  const out = toolOutput(part);
+                  const err = toolError(part);
+                  return (
+                    <div key={i}>
+                      <DishCards dishes={dishesFrom(part)} />
+                      {part.toolName === "preview_order" && out && !err && <ConfirmCard preview={out as never} {...actions} />}
+                      {part.toolName === "place_order" && err?.code === "HIGH_VALUE_CONFIRMATION_REQUIRED" && <HighValueCard error={err} {...actions} />}
+                      {part.toolName === "place_order" && out && !err && <PlacedCard order={out as never} />}
+                      <ToolCard part={part} />
+                    </div>
+                  );
+                })}
               </div>
             </div>
           ))}
           {status === "submitted" && <p className="text-sm text-neutral-500">Genie is thinking...</p>}
-          {error && <p className="text-sm text-red-600">Something went wrong: {error.message}</p>}
+          {error && (
+            <div role="alert" className="rounded border border-red-200 bg-red-50 p-3 text-sm text-red-800">
+              <p>{error.message.startsWith("Genie") ? error.message : "Genie couldn't be reached (network or server problem). Nothing was ordered, and your cart is saved."}</p>
+              <button onClick={() => regenerate()} className="mt-2 rounded border border-red-300 bg-white px-3 py-1 hover:bg-red-100">Try again</button>
+            </div>
+          )}
           <div ref={bottom} />
         </div>
         <form
@@ -164,22 +209,24 @@ export default function ChatPage() {
           }}
         >
           <input
-            className="flex-1 rounded border p-2 text-sm"
+            ref={inputRef}
+            className="min-w-0 flex-1 rounded border p-2 text-base sm:text-sm"
             value={input}
             onChange={(e) => setInput(e.target.value)}
             placeholder='Try "a vegetarian dinner without dairy under 350"'
           />
-          <button className="rounded bg-orange-600 px-4 text-sm text-white disabled:opacity-50" disabled={status === "streaming" || status === "submitted"}>
+          <button className="rounded bg-orange-600 px-4 text-sm text-white disabled:opacity-50" disabled={busy}>
             Send
           </button>
         </form>
       </section>
 
-      <aside className="space-y-4">
+      <aside className={`space-y-4 md:block ${showPanel ? "block" : "hidden"}`}>
+        {panelError && <p className="rounded border border-amber-300 bg-amber-50 p-2 text-xs text-amber-800">Couldn&apos;t refresh your cart just now. Showing the last known state.</p>}
         <div className="rounded border bg-white p-4 text-sm">
           <h2 className="mb-2 font-semibold">Your cart</h2>
           {!panel || panel.cart.items.length === 0 ? (
-            <p className="text-neutral-500">Empty</p>
+            <p className="text-neutral-500">Your cart is empty. Tell Genie what you feel like eating.</p>
           ) : (
             <div className="space-y-2">
               <p className="text-neutral-600">{panel.cart.restaurant?.name}</p>
@@ -213,7 +260,10 @@ export default function ChatPage() {
             {panel.orders.map((o) => (
               <div key={o.order_id} className="mb-2">
                 <div className="flex justify-between gap-2">
-                  <span className="font-mono text-xs">{o.order_id}</span>
+                  <span>
+                    {o.restaurant_name ?? "Order"} · ₹{o.total}
+                    {o.placed_at && <span className="block text-xs text-neutral-500">{new Date(o.placed_at).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}</span>}
+                  </span>
                   <span className={o.status === "CANCELLED" ? "text-neutral-500" : "text-green-700"}>{o.status.replace(/_/g, " ")}</span>
                 </div>
                 {o.order_id === activeId && (
