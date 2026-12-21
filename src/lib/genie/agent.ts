@@ -21,10 +21,10 @@ import { getProfile } from "@/lib/services/users";
 import { buildMcpServer } from "@/mcp/server";
 import { isClearYes } from "./consent";
 
-export const GENIE_MODEL = process.env.GENIE_MODEL ?? "gemini-3.6-flash";
+export const GENIE_MODEL = process.env.GENIE_MODEL ?? "gemini-3.8-flash";
 export const MAX_STEPS = 10;
 /** Tried in order when the main model is busy (503), rate limited (429) or failing (5xx). */
-export const FALLBACK_MODELS = (process.env.GENIE_FALLBACK_MODELS ?? "gemini-3.8-flash")
+export const FALLBACK_MODELS = (process.env.GENIE_FALLBACK_MODELS ?? "gemini-3.6-flash,gemini-3.5-flash-lite,gemini-2.5-flash")
   .split(",")
   .map((m) => m.trim())
   .filter((m) => m && m !== GENIE_MODEL);
@@ -33,6 +33,13 @@ const isBusy = (err: unknown) => {
   const status = (err as { statusCode?: number }).statusCode;
   return status === 429 || (status !== undefined && status >= 500);
 };
+
+/** Gemini 2.x models do not accept thinkingLevel (they use thinkingBudget), so drop it for them. */
+function withoutThinkingLevel<P extends { providerOptions?: Record<string, Record<string, unknown>> }>(params: P): P {
+  const google = { ...(params.providerOptions?.google ?? {}) };
+  delete google.thinkingConfig;
+  return { ...params, providerOptions: { ...params.providerOptions, google } };
+}
 
 /**
  * The model Genie talks to: GENIE_MODEL, and if Google says it is overloaded,
@@ -54,7 +61,7 @@ export function genieModel(used: { id: string }) {
             if (!isBusy(last)) break;
             try {
               used.id = id;
-              return await google(id).doStream(params);
+              return await google(id).doStream(id.startsWith("gemini-2") ? withoutThinkingLevel(params) : params);
             } catch (e) {
               last = e;
             }
@@ -167,6 +174,7 @@ export async function startGenie({ db, userId, messages, lastUserText }: GenieTu
     tools,
     stopWhen: isStepCount(MAX_STEPS),
     temperature: 0,
+    maxRetries: 1, // fallbacks already cover "model busy"; keep a slow turn from getting slower
     // Tool picking needs little deep thought; low thinking keeps each step fast.
     providerOptions: { google: { thinkingConfig: { thinkingLevel: (process.env.GENIE_THINKING ?? "low") as "low" } } },
     onFinish: async () => {
