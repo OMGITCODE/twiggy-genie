@@ -9,7 +9,7 @@
     "lint": "eslint",
     "db:generate": "drizzle-kit generate",
     "db:setup": "tsx scripts/seed.ts",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "next typegen && tsc --noEmit",
     "test": "vitest run",
     "vercel-build": "tsx scripts/seed.ts && next build",
     "mcp:smoke": "tsx scripts/mcp-smoke.ts",
