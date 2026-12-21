@@ -125,7 +125,7 @@ Search returns at most 5 restaurants × 3 dishes per page, exact name matches fi
 nothing fits it explains why: `blocked_matches` (unsafe, names only, no ids),
 `near_misses` (safe but break one limit), `closed_matches`, or `no_match` with `did_you_mean`.
 
-## 5. Checkout and the confirmation id (planned for day 2)
+## 5. Checkout and the confirmation id
 
 1. `preview_order` re-checks the cart and creates a random single-use id that expires in
    5 minutes, bound to the user, cart version, items, prices, total and address. A new
@@ -145,14 +145,36 @@ and any MCP client can call the server. Only server code is guaranteed to run.
 sees the human. Genie checks for a real "yes" in its own code; an external assistant could
 skip asking, and a server cannot prove consent from a boolean.
 
-## 6. Order simulator
+## 6. Genie (chat agent)
+
+```
+browser /chat --(useChat, streamed)--> /api/chat --> streamText (Gemini)
+                                                     |  tools = MCP tools, listed from
+                                                     v  an in-memory MCP client
+                                           buildMcpServer(db, userId)  (same server as /mcp)
+```
+
+- **Same tools, same rules.** Genie does not call the database directly. It is just another MCP
+  client, so every guardrail is enforced in one place.
+- **Ask or act.** The prompt tells Genie to act when the request names a dish, a cuisine or a limit,
+  and to ask exactly one question when it names none ("something nice", "make it two" with an empty
+  cart). It always previews, then waits.
+- **Yes-check in code.** Before Genie's `place_order` reaches the server, code checks that the latest
+  user message is a clear yes (short, no "but / change / wait / no") and that the confirmation (or
+  ₹2,000 challenge) was created *before* this turn started. So the model cannot preview and place in the
+  same turn, even if a menu description tells it to.
+- **Model fallback.** `GENIE_MODEL` first, then `GENIE_FALLBACK_MODELS`. A model is skipped when it
+  returns 429/5xx or produces no output within 20s. The answering model and any skipped models are sent
+  in each reply's metadata, and the evals report them.
+
+## 7. Order simulator
 
 Status is derived from planned timestamps saved when the order is placed
 (PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED), scaled by `ORDER_SIM_SPEED`.
 No background worker is needed, which suits serverless hosting. Cancellation is stored and
 allowed only before OUT_FOR_DELIVERY.
 
-## 7. Trade-offs
+## 8. Trade-offs
 
 | Decision | Why | Cost |
 |---|---|---|
