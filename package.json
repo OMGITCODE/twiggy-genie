@@ -15,7 +15,11 @@
     "mcp:smoke": "tsx scripts/mcp-smoke.ts"
   },
   "dependencies": {
+    "@ai-sdk/google": "^4.0.147",
+    "@ai-sdk/mcp": "^2.0.120",
+    "@ai-sdk/react": "^4.0.212",
     "@modelcontextprotocol/sdk": "^1.32.3",
+    "ai": "^7.1.16",
     "bcryptjs": "^3.0.3",
     "drizzle-orm": "^0.45.4",
     "next": "16.5.3",
