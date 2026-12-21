@@ -46,28 +46,84 @@ function withoutThinkingLevel<P extends { providerOptions?: Record<string, Recor
  * the same request goes to the next model in FALLBACK_MODELS. `used.id` records
  * which model actually answered, for the eval report.
  */
+const FIRST_CHUNK_TIMEOUT_MS = Number(process.env.GENIE_FIRST_CHUNK_TIMEOUT_MS ?? 20_000);
+
+export class SlowModelError extends Error {
+  statusCode = 504; // treated like "busy", so the next model is tried
+}
+
+type StreamResult = Awaited<ReturnType<ReturnType<typeof google>["doStream"]>>;
+type StreamPart = StreamResult["stream"] extends ReadableStream<infer T> ? T : never;
+
+/**
+ * Starts one model call and waits for its first real output (text, reasoning or
+ * a tool call). If nothing arrives in time, the call is cancelled and a
+ * SlowModelError is thrown. Gemini under heavy load can accept a request and
+ * then stay silent for minutes, which is worse for a chat than a quick "busy".
+ */
+export async function startWithDeadline(
+  start: (signal: AbortSignal) => PromiseLike<StreamResult>,
+  outer?: AbortSignal,
+  ms = FIRST_CHUNK_TIMEOUT_MS,
+): Promise<StreamResult> {
+  const ctl = new AbortController();
+  outer?.addEventListener("abort", () => ctl.abort(outer.reason));
+  const timer = setTimeout(() => ctl.abort(new SlowModelError(`no answer within ${ms / 1000}s`)), ms);
+  try {
+    const res = await start(ctl.signal);
+    const reader = res.stream.getReader();
+    const early: StreamPart[] = [];
+    const deadline = new Promise<never>((_, reject) => ctl.signal.addEventListener("abort", () => reject(ctl.signal.reason)));
+    for (;;) {
+      const next = await Promise.race([reader.read(), deadline]);
+      if (next.done) break;
+      early.push(next.value);
+      if (next.value.type !== "stream-start" && next.value.type !== "response-metadata") break;
+    }
+    clearTimeout(timer);
+    const stream = new ReadableStream<StreamPart>({
+      start(c) {
+        early.forEach((part) => c.enqueue(part));
+      },
+      async pull(c) {
+        const { done, value } = await reader.read();
+        if (done) c.close();
+        else c.enqueue(value);
+      },
+      cancel: (reason) => reader.cancel(reason),
+    });
+    return { ...res, stream };
+  } catch (err) {
+    clearTimeout(timer);
+    ctl.abort();
+    throw err instanceof Error && err.name === "AbortError" && ctl.signal.reason instanceof SlowModelError ? ctl.signal.reason : err;
+  }
+}
+
+/**
+ * The model Genie talks to: GENIE_MODEL first; if Google says it is busy
+ * (429/5xx) or it gives no answer within 20s, the same request goes to the next
+ * model in FALLBACK_MODELS. `used.id` records which model actually answered.
+ */
 export function genieModel(used: { id: string }) {
   return wrapLanguageModel({
     model: google(GENIE_MODEL),
     middleware: {
       specificationVersion: "v4",
-      wrapStream: async ({ doStream, params }) => {
-        try {
-          used.id = GENIE_MODEL;
-          return await doStream();
-        } catch (err) {
-          let last = err;
-          for (const id of FALLBACK_MODELS) {
-            if (!isBusy(last)) break;
-            try {
-              used.id = id;
-              return await google(id).doStream(id.startsWith("gemini-2") ? withoutThinkingLevel(params) : params);
-            } catch (e) {
-              last = e;
-            }
+      wrapStream: async ({ params }) => {
+        let last: unknown;
+        for (const id of [GENIE_MODEL, ...FALLBACK_MODELS]) {
+          if (last !== undefined && !isBusy(last)) break;
+          try {
+            used.id = id;
+            const p = id.startsWith("gemini-2") ? withoutThinkingLevel(params) : params;
+            return await startWithDeadline((signal) => google(id).doStream({ ...p, abortSignal: signal }), params.abortSignal);
+          } catch (e) {
+            console.warn(`[genie] ${id} failed: ${(e as Error).message?.slice(0, 120)}`);
+            last = e;
           }
-          throw last;
         }
+        throw last;
       },
     },
   });
