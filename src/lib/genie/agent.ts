@@ -135,3 +135,17 @@ export async function startGenie({ db, userId, messages, lastUserText }: GenieTu
   });
   return result;
 }
+
+/**
+ * Turns a model or tool error into a short message for the chat. Logged in full
+ * on the server. Provider messages never contain the API key, so a short
+ * excerpt is safe to show and makes quota or model-name problems obvious.
+ */
+export function describeGenieError(error: unknown): string {
+  console.error("[genie]", error);
+  const e = error as { statusCode?: number; message?: string; lastError?: { statusCode?: number; message?: string } };
+  const status = e.statusCode ?? e.lastError?.statusCode;
+  const msg = (e.lastError?.message ?? e.message ?? String(error)).slice(0, 200);
+  if (status === 429) return "Genie is getting too many requests right now (model quota). Please try again in a minute.";
+  return `Genie hit a problem${status ? ` (model error ${status})` : ""}: ${msg}`;
+}

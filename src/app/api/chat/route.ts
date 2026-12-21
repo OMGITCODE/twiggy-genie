@@ -7,7 +7,7 @@ import { convertToModelMessages, createUIMessageStreamResponse, toUIMessageStrea
 import { getDb } from "@/db/client";
 import { currentUserId } from "@/lib/auth/session";
 import { bearerFrom, resolveToken } from "@/lib/auth/tokens";
-import { GENIE_MODEL, startGenie } from "@/lib/genie/agent";
+import { GENIE_MODEL, describeGenieError, startGenie } from "@/lib/genie/agent";
 import { errorResponse, json, readJson } from "@/lib/http";
 
 export const maxDuration = 60;
@@ -32,6 +32,7 @@ export async function POST(req: Request) {
     return createUIMessageStreamResponse({
       stream: toUIMessageStream({
         stream: result.stream,
+        onError: describeGenieError,
         messageMetadata: ({ part }) => {
           if (part.type === "start") return { model: GENIE_MODEL };
           if (part.type === "finish") {
