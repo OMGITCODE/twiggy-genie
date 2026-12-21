@@ -82,7 +82,10 @@ export default function ChatPage() {
     const id = setInterval(refreshPanel, 5000);
     return () => clearInterval(id);
   }, [activeOrder, refreshPanel]);
-  useEffect(() => bottom.current?.scrollIntoView({ behavior: "smooth" }), [messages]);
+  useEffect(() => {
+    // Braces matter: newer browsers make scrollIntoView return a Promise, and an effect may only return a cleanup function.
+    bottom.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages]);
 
   const send = (text: string) => {
     if (!text.trim() || status === "streaming" || status === "submitted") return;
