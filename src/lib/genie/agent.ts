@@ -24,7 +24,7 @@ import { isClearYes } from "./consent";
 export const GENIE_MODEL = process.env.GENIE_MODEL ?? "gemini-3.8-flash";
 export const MAX_STEPS = 10;
 /** Tried in order when the main model is busy (503), rate limited (429) or failing (5xx). */
-export const FALLBACK_MODELS = (process.env.GENIE_FALLBACK_MODELS ?? "gemini-3.6-flash,gemini-3.5-flash-lite,gemini-2.5-flash")
+export const FALLBACK_MODELS = (process.env.GENIE_FALLBACK_MODELS ?? "gemini-3.6-flash,gemini-3.5-flash-lite,gemini-3.1-flash-lite")
   .split(",")
   .map((m) => m.trim())
   .filter((m) => m && m !== GENIE_MODEL);
@@ -112,6 +112,7 @@ export function genieModel(used: { id: string }) {
       specificationVersion: "v4",
       wrapStream: async ({ params }) => {
         let last: unknown;
+        const tried: string[] = [];
         for (const id of [GENIE_MODEL, ...FALLBACK_MODELS]) {
           if (last !== undefined && !isBusy(last)) break;
           try {
@@ -119,10 +120,13 @@ export function genieModel(used: { id: string }) {
             const p = id.startsWith("gemini-2") ? withoutThinkingLevel(params) : params;
             return await startWithDeadline((signal) => google(id).doStream({ ...p, abortSignal: signal }), params.abortSignal);
           } catch (e) {
-            console.warn(`[genie] ${id} failed: ${(e as Error).message?.slice(0, 120)}`);
+            const status = (e as { statusCode?: number }).statusCode;
+            tried.push(`${id}: ${status ?? ""} ${(e as Error).message?.slice(0, 80)}`);
+            console.warn(`[genie] ${tried.at(-1)}`);
             last = e;
           }
         }
+        if (tried.length > 1) throw Object.assign(new Error(`every model failed. ${tried.join(" | ")}`), { statusCode: (last as { statusCode?: number }).statusCode });
         throw last;
       },
     },
@@ -254,7 +258,7 @@ export function describeGenieError(error: unknown): string {
   console.error("[genie]", error);
   const e = error as { statusCode?: number; message?: string; lastError?: { statusCode?: number; message?: string } };
   const status = e.statusCode ?? e.lastError?.statusCode;
-  const msg = (e.lastError?.message ?? e.message ?? String(error)).slice(0, 200);
-  if (status === 429) return "Genie is getting too many requests right now (model quota). Please try again in a minute.";
+  const msg = (e.lastError?.message ?? e.message ?? String(error)).slice(0, 600);
+  if (status === 429 && !msg.includes("every model failed")) return "Genie is getting too many requests right now (model quota). Please try again in a minute.";
   return `Genie hit a problem${status ? ` (model error ${status})` : ""}: ${msg}`;
 }
