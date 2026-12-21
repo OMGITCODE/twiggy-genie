@@ -172,7 +172,7 @@ async function tightenLimits(db: DB, userId: string, inline: InlineLimits | unde
  * Runs one cart change: lock, check the optional expected version, let
  * `change` compute the new lines, validate the whole new cart, then write.
  */
-async function mutateCart(
+export async function mutateCart(
   db: DB,
   userId: string,
   expectedVersion: number | undefined,
@@ -207,14 +207,14 @@ async function mutateCart(
   });
 }
 
-async function findDish(tx: Tx, dishId: string): Promise<Dish> {
+export async function findDish(tx: Tx, dishId: string): Promise<Dish> {
   const [dish] = await tx.select().from(dishes).where(eq(dishes.id, dishId.trim().toUpperCase())).limit(1);
   if (!dish) throw new AppError("DISH_NOT_FOUND", `No dish with id ${dishId}. Use search_restaurants or get_menu to find dish ids.`, {}, 404);
   return dish;
 }
 
 /** Checks a single dish before it goes in, so the error names the exact problem. */
-async function assertCanAdd(tx: Tx, dish: Dish, ctx: UserContext, lines: Map<string, Line>) {
+export async function assertCanAdd(tx: Tx, dish: Dish, ctx: UserContext, lines: Map<string, Line>) {
   const [restaurant] = await tx.select().from(restaurants).where(eq(restaurants.id, dish.restaurantId));
   if (!restaurant.isOpen) {
     throw new AppError("RESTAURANT_CLOSED", `${restaurant.name} is closed and can't take orders. Suggest a dish from an open restaurant.`);

@@ -89,3 +89,24 @@ export const orderSchema = {
   can_cancel: z.boolean(),
   message: z.string().optional(),
 };
+
+const availability = {
+  orderable_now: z.boolean().describe("Checked against the user's CURRENT diet, allergies and open restaurants"),
+  reason: z.string().nullable().describe("Why it can't be ordered now, if it can't"),
+};
+
+export const pastOrdersSchema = {
+  orders: z.array(
+    z.object({
+      order_id: z.string(),
+      placed_at: z.string(),
+      status: z.string(),
+      restaurant_id: z.string(),
+      restaurant_name: z.string(),
+      total: z.number(),
+      items: z.array(z.object({ dish_id: z.string(), name: z.string(), quantity: z.number(), unit_price: z.number(), ...availability })),
+    }),
+  ),
+  favourites: z.array(z.object({ dish_id: z.string(), name: z.string(), times_ordered: z.number(), ...availability })),
+  message: z.string().optional(),
+};
