@@ -388,5 +388,21 @@ export async function setCartLimits(
   });
 }
 
+/**
+ * Saves limits the user stated while Genie was only searching ("a dessert under 150"),
+ * so the server still enforces them in the next turn, when an alternative is picked.
+ * Like inline limits they can only get tighter; the version goes up only if something changed.
+ * Returns the new cart version, or null when nothing changed.
+ */
+export async function tightenCartLimits(db: DB, userId: string, inline: InlineLimits): Promise<number | null> {
+  return db.transaction(async (tx) => {
+    const cart = await lockCart(tx, userId);
+    const { changed } = await applyInlineLimits(tx, cart, inline);
+    if (!changed) return null;
+    await tx.update(carts).set({ version: cart.version + 1, updatedAt: new Date() }).where(eq(carts.id, cart.id));
+    return cart.version + 1;
+  });
+}
+
 export { buildCartView, loadLines, loadRestaurant, withInlineLimits };
 export type { Line };

@@ -16,6 +16,7 @@ import { dynamicTool, isStepCount, jsonSchema, streamText, wrapLanguageModel, ty
 import { and, eq } from "drizzle-orm";
 import type { DB } from "@/db/client";
 import { orderConfirmations } from "@/db/schema";
+import { tightenCartLimits } from "@/lib/services/cart";
 import { CHALLENGE_TTL_MS } from "@/lib/services/checkout";
 import { getProfile } from "@/lib/services/users";
 import { buildMcpServer } from "@/mcp/server";
@@ -168,7 +169,7 @@ How to order
 3. Add to cart, then ALWAYS call preview_order and show its message_for_user (items, total, address, ETA, warnings). Then stop and wait.
 4. Call place_order only when the user's latest message is a clear yes to that preview. "Yes, but make it two" is an edit: change the cart and preview again.
 5. If place_order answers HIGH_VALUE_CONFIRMATION_REQUIRED, show the total and ask the user to confirm again; on their next yes call place_order with confirmation_id and challenge_id.
-6. If a tool refuses (allergy, diet, closed, budget, nothing found), explain the reason in plain words and offer the closest safe alternative from the results. If nothing fits, say so honestly. Never pick a different dish than asked without telling the user.
+6. If a tool refuses (allergy, diet, closed, budget, nothing found), explain the reason in plain words and offer the closest safe alternative from the results. An alternative must still fit every limit the user gave (budget, delivery time, allergies); if none fits, say so instead of going over. If nothing fits, say so honestly. Never pick a different dish than asked without telling the user.
 7. "The usual", "same as last time", "order again": call get_past_orders, then reorder with that order_id (it only fills the cart), then preview. If a past dish is not orderable_now, say why and suggest a safe swap. With no past orders, say so and ask what they'd like.
 8. Edits: "make it two" -> update_cart_item with quantity 2. "swap X for something less spicy" -> search with max_spice lower than X, then replace_cart_item. Always preview again after an edit.
 
@@ -210,6 +211,18 @@ async function shownInEarlierTurn(db: DB, userId: string, confirmationId: string
     if (issuedAt >= turnStart) return false;
   }
   return true;
+}
+
+/**
+ * The search filters that are the user's OWN limits for this order. A number counts only
+ * if it is in the user's latest message, so a cap the model made up (for "cheap") is never
+ * saved. "Under 300 each" is a price per dish, not a cap on the total, so it is skipped.
+ */
+export function searchCaps(args: Record<string, unknown>, userText: string): { max_total?: number; max_eta_minutes?: number } {
+  const said = new Set((userText.replace(/(\d),(?=\d)/g, "$1").match(/\d+/g) ?? []).map(Number));
+  const stated = (v: unknown) => (typeof v === "number" && Number.isInteger(v) && v > 0 && said.has(v) ? v : undefined);
+  const perDish = /\b(each|apiece|per)\b/i.test(userText);
+  return { max_total: perDish ? undefined : stated(args.max_price), max_eta_minutes: stated(args.max_eta_minutes) };
 }
 
 export type GenieTurn = { db: DB; userId: string; messages: ModelMessage[]; lastUserText: string };
@@ -254,6 +267,13 @@ export async function startGenie({ db, userId, messages, lastUserText }: GenieTu
         const res = await client.callTool({ name: t.name, arguments: args });
         const version = (res.structuredContent as { cart_version?: number } | undefined)?.cart_version;
         if (!res.isError && typeof version === "number") lastCartVersion = version;
+        if (t.name === "search_restaurants" && !res.isError) {
+          // Genie passes the user's "under 150" / "in 30 minutes" to the search. Save them on
+          // the cart too (they can only get tighter), so the server still enforces them next
+          // turn, for example when the user accepts an alternative.
+          const saved = await tightenCartLimits(db, userId, searchCaps(args, lastUserText));
+          if (saved != null && lastCartVersion != null) lastCartVersion = saved;
+        }
         if (res.structuredContent && !res.isError) return res.structuredContent;
         const text = (res.content as { type: string; text?: string }[]).find((c) => c.type === "text")?.text ?? "{}";
         try {

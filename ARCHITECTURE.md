@@ -78,6 +78,7 @@ used by search, menu, cart, preview and place order.
 | Extra allergens ("no peanuts today") | Added to the profile's list for this cart |
 | Profile default budget | Soft: a warning in the preview, one confirmation covers it |
 | Explicit spending cap ("under ₹300") | Hard: additions that break it are refused, cart kept as it was |
+| Cap or time limit Genie searched with ("a dessert under 150") | Saved on the cart right after the search if the number is in the user's own message (can only get tighter; "each" prices are skipped), so an alternative picked in a later turn is still checked. Added after eval failure #34 |
 | Several explicit caps | The lowest one wins. A cap passed on a tool can only lower it; only `set_cart_limits` can raise it |
 | Total above ₹2,000 | A second, separate confirmation (challenge) |
 | Order placed or cart cleared | Temporary limits reset |
