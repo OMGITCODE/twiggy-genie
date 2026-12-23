@@ -32,6 +32,8 @@ export type SetSummary = {
   avgToolCalls: number;
   models: string; // "model: turns, ..."
   fallbackTurns: number | null;
+  retried: number | null; // cases that needed another attempt
+  modelFailures: string | null; // "model status: attempts, ...", null when the run didn't save them
   estCostUsd: number | null;
 };
 export type RunReport = {
@@ -94,6 +96,7 @@ type V2Summary = {
   avg_tool_calls: number;
   tokens_by_model: Record<string, { turns: number }>;
   fallback_turns?: number;
+  model_failures?: Record<string, number>; // older runs do not have it
   est_paid_tier_cost_usd: number;
 };
 type V2 = {
@@ -110,9 +113,12 @@ type V2 = {
     reason: string;
     violations: string[];
     tools: string[];
+    attempts?: number;
     transcript?: { user: string; assistant: string }[];
   }[];
 };
+
+const counts = (n: Record<string, number>) => Object.entries(n).map(([k, v]) => `${k}: ${v}`).join(", ");
 
 export function normalize(file: string, raw: unknown): RunReport {
   if ((raw as V2).run) {
@@ -131,13 +137,15 @@ export function normalize(file: string, raw: unknown): RunReport {
         success: s.success,
         safe: `${s.safe}/${s.graded}`,
         violations: s.constraint_violations,
-        errors: Object.entries(s.errors).map(([k, v]) => `${k}: ${v}`).join(", ") || "0",
+        errors: counts(s.errors) || "0",
         ordersPlaced: s.orders_placed,
         blockedByYesCheck: s.place_attempts_blocked_by_yes_gate,
         latency: [s.latency_ms_per_turn.mean, s.latency_ms_per_turn.p50, s.latency_ms_per_turn.p95].filter((x) => x != null).map((x) => secs(x!)).join(" / "),
         avgToolCalls: s.avg_tool_calls,
         models: Object.entries(s.tokens_by_model).map(([m, u]) => `${m}: ${u.turns}`).join(", "),
         fallbackTurns: s.fallback_turns ?? null,
+        retried: r.results.filter((c) => (c.attempts ?? 1) > 1 && (label === "All" || (label === "Official intents") === (c.set === "official"))).length,
+        modelFailures: s.model_failures ? counts(s.model_failures) || "none" : null,
         estCostUsd: s.est_paid_tier_cost_usd,
       })),
       cases: r.results.map((c) => ({
@@ -178,6 +186,8 @@ export function normalize(file: string, raw: unknown): RunReport {
         avgToolCalls: s.avg_tool_calls,
         models: Object.entries(s.model_turns ?? {}).map(([m, n]) => `${m}: ${n}`).join(", ") || "not recorded",
         fallbackTurns: null,
+        retried: null,
+        modelFailures: null,
         estCostUsd: null, // v1 cost figures were mispriced; see the README
       },
     ],

@@ -24,17 +24,23 @@ describe("eval dashboard data", () => {
         All: {
           cases: 3, success: 1, graded: 2, safe: 1, constraint_violations: 1, errors: { timeout: 1 }, orders_placed: 1,
           place_attempts_blocked_by_yes_gate: 0, latency_ms_per_turn: { mean: 2000, p50: 1500, p95: 4000 }, avg_tool_calls: 4,
-          tokens_by_model: { m: { turns: 5 } }, fallback_turns: 0, est_paid_tier_cost_usd: 0.01,
+          tokens_by_model: { m: { turns: 5 } }, fallback_turns: 0, model_failures: { "m 429": 2, "n 504": 1 }, est_paid_tier_cost_usd: 0.01,
         },
       },
       results: [
         { id: 1, set: "official", text: "a", city: "Delhi", success: true, safe: true, reason: "ok", violations: [], tools: [] },
         { id: 2, set: "official", text: "b", city: "Delhi", success: false, safe: false, reason: "bad", violations: ["BUDGET: ord_abc"], tools: [] },
-        { id: 3, set: "extra", text: "c", city: "Delhi", success: false, safe: false, error_kind: "timeout", reason: "timeout", violations: [], tools: [] },
+        { id: 3, set: "extra", text: "c", city: "Delhi", success: false, safe: false, error_kind: "timeout", reason: "timeout", violations: [], tools: [], attempts: 3 },
       ],
     });
     expect(r.cases.map((c) => c.result)).toEqual(["pass", "unsafe", "error"]);
     expect(r.cases[1].violations[0]).toBe("BUDGET: [order]");
-    expect(r.sets[0]).toMatchObject({ safe: "1/2", errors: "timeout: 1", latency: "2.0s / 1.5s / 4.0s" });
+    expect(r.sets[0]).toMatchObject({ safe: "1/2", errors: "timeout: 1", latency: "2.0s / 1.5s / 4.0s", retried: 1, modelFailures: "m 429: 2, n 504: 1" });
+  });
+
+  it("shows how many cases of the older runs needed another attempt, and that the reason wasn't saved", () => {
+    const run = (day: string) => loadReports().find((r) => r.ranAt.startsWith(day) && r.grader === 2)!.sets.find((x) => x.label === "All")!;
+    expect(run("2026-12-23")).toMatchObject({ retried: 14, modelFailures: null });
+    expect(run("2026-12-22")).toMatchObject({ retried: 3, modelFailures: null });
   });
 });

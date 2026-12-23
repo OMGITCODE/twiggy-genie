@@ -187,9 +187,18 @@ export type ErrorKind = "timeout" | "model_unavailable" | "api_error" | "grading
  * must count as model_unavailable (retried after a pause), not as a task failure.
  */
 export function errorKindOf(msg: string): ErrorKind {
-  if (/timeout|timed out|cut off|aborted/i.test(msg)) return "timeout";
+  if (/timeout|timed out|aborted/i.test(msg)) return "timeout";
   if (/busy or unavailable|every model failed|quota|429|503|overloaded|demand|too many requests/i.test(msg)) return "model_unavailable";
   return "api_error";
+}
+
+/**
+ * The error type of an attempt in which a model or the API failed, or null when the attempt
+ * counts as graded. A rule that was already broken stays broken: such an attempt is reported
+ * as unsafe and never tried again. Without a violation it says nothing about Genie's choices.
+ */
+export function attemptError(error: string | undefined, violations: string[]): ErrorKind | null {
+  return error && violations.length === 0 ? errorKindOf(error) : null;
 }
 
 export type Grade = {

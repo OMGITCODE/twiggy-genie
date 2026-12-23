@@ -5,6 +5,8 @@
  *   page throws no runtime errors. Then: dish cards and the confirmation card
  *   render (no internal ids visible), Confirm sends a clear yes, a model outage
  *   shows a friendly message with Try again, and the phone layout works.
+ *   Try again repeats the message if nothing had happened yet, asks Genie to finish
+ *   if a tool already ran, and is not offered once the order went through.
  *   Voice: with a fake microphone, speech fills the box but sends nothing by
  *   itself; with "Read replies aloud" on, Genie's reply goes to a fake speaker.
  *
@@ -17,6 +19,7 @@
  *   npx playwright install chromium
  */
 import { chromium, type Page } from "playwright";
+import { FINISH_REPLY } from "../src/lib/genie/consent";
 
 const BASE = (process.argv.find((a) => a.startsWith("http")) ?? "http://localhost:3000").replace(/\/$/, "");
 
@@ -54,12 +57,17 @@ const previewTurn = () =>
     text("t2", "Mocked preview: shall I place it?"),
   );
 
-/** Turn 3: the model is down; the server sends an error chunk with a friendly text. */
-const outageTurn = () =>
-  stream([
-    { type: "start" },
-    { type: "error", errorText: "Genie's AI model is busy or unavailable right now. Nothing was ordered, and your cart is saved. Please try again in a minute." },
-  ]);
+/** Turns 3 to 5: the model is down. The server ends the reply with a friendly error text. */
+const failedTurn = (errorText: string, done: object[] = []) =>
+  stream([{ type: "start" }, ...(done.length ? [{ type: "start-step" }, ...done, { type: "finish-step" }] : []), { type: "error", errorText }]);
+const OUTAGE = "Genie's AI model is busy or unavailable right now. Nothing was ordered, and your cart is saved. Please try again in a minute.";
+const outageTurn = () => failedTurn(OUTAGE);
+const outageAfterAddTurn = () => failedTurn(OUTAGE, tool("call_mock_4", "add_to_cart", { dish_id: "D0008" }, { cart_version: 3, items: [], total: 286 }));
+const outageAfterOrderTurn = () =>
+  failedTurn(
+    "Genie placed your order, but its AI model is busy or unavailable right now, so this reply was cut off.",
+    tool("call_mock_5", "place_order", {}, { order_id: "ord_mock", total: 286, eta_minutes: 38, items: [{ name: "Masala Dosa (Regular)", quantity: 1 }] }),
+  );
 
 async function signUpAndLogIn(page: Page) {
   const email = `smoke-${Date.now()}@example.com`;
@@ -92,6 +100,25 @@ async function main() {
   try {
     await signUpAndLogIn(page);
 
+    // Real streams send an error a moment after the last message, so the mocked ones do too.
+    // A plain string, so the TypeScript compiler can't add helpers the page doesn't have.
+    await page.addInitScript(`
+      const realFetch = window.fetch;
+      window.fetch = async (...args) => {
+        const res = await realFetch(...args);
+        if (!String(args[0]).includes("/api/chat")) return res;
+        const [before, error] = (await res.text()).split(/(?=data: {"type":"error")/);
+        const bytes = (text) => new TextEncoder().encode(text);
+        const body = new ReadableStream({
+          async start(c) {
+            c.enqueue(bytes(before));
+            if (error) { await new Promise((r) => setTimeout(r, 1000)); c.enqueue(bytes(error)); }
+            c.close();
+          },
+        });
+        return new Response(body, { status: res.status, headers: res.headers });
+      };
+    `);
     await page.goto(`${BASE}/chat`);
     await page.getByRole("heading", { name: "Your cart" }).waitFor({ timeout: 15_000 });
     const input = page.getByPlaceholder(/vegetarian dinner/);
@@ -100,7 +127,7 @@ async function main() {
     console.log("ok  chat page: input, suggestions and cart panel");
 
     // Mock Genie: a different canned turn per request. Record what the page sends.
-    const turns = [viewCartTurn, previewTurn, outageTurn, viewCartTurn];
+    const turns = [viewCartTurn, previewTurn, outageTurn, outageAfterAddTurn, outageAfterOrderTurn, viewCartTurn];
     const sent: string[] = [];
     await page.route("**/api/chat", (route) => {
       const body = route.request().postDataJSON() as { messages: { parts: { type: string; text?: string }[] }[] };
@@ -138,6 +165,22 @@ async function main() {
     const alertText = await alert.innerText();
     if (!/busy or unavailable/.test(alertText) || !(await page.getByRole("button", { name: "Try again" }).isVisible())) fail(`outage message or Try again missing: "${alertText}"`);
     console.log("ok  Confirm (keyboard) sends a clear yes; a model outage shows a friendly message with Try again");
+
+    const tryAgain = page.getByRole("button", { name: "Try again" });
+    await tryAgain.click(); // nothing had happened yet: the same message goes out again
+    await page.getByText("add_to_cart").waitFor({ timeout: 15_000 });
+    if (sent[3] !== "Yes, place the order") fail(`Try again sent "${sent[3]}" instead of the same message`);
+    await tryAgain.click(); // a dish was added before the failure: repeating the message could add it twice
+    await page.getByLabel("order placed").waitFor({ timeout: 15_000 });
+    if (sent[4] !== FINISH_REPLY) fail(`Try again after a tool ran sent "${sent[4]}"`);
+    await page.getByRole("alert").filter({ hasText: "Genie placed your order" }).waitFor({ timeout: 15_000 });
+    if (await tryAgain.isVisible()) fail("Try again offered although the order went through");
+    const inView = () => {
+      const box = document.querySelector("[role=alert].bg-red-50")!;
+      return box.getBoundingClientRect().bottom <= box.parentElement!.getBoundingClientRect().bottom;
+    };
+    await page.waitForFunction(inView, null, { timeout: 5_000 }).catch(() => fail("the error box is below the visible part of the chat"));
+    console.log("ok  Try again never repeats work: same message, then 'finish', then not offered after an order; the error box is in view");
 
     if (!(await page.getByRole("heading", { name: "Your cart" }).isVisible())) fail("page broke after sending a message");
     if (errors.length) fail(`browser errors: ${errors.join(" | ")}`);
@@ -202,7 +245,6 @@ async function main() {
     const spoken = await page.evaluate(() => (window as unknown as { __spoken: string[] }).__spoken);
     if (!spoken[0].includes("Mocked Genie reply")) fail(`read aloud spoke "${spoken[0]}"`);
     console.log("ok  'Read replies aloud' speaks Genie's reply");
-    if (errors.length) fail(`browser errors: ${errors.join(" | ")}`);
     if (errors.length) fail(`browser errors: ${errors.join(" | ")}`);
     console.log("UI smoke passed");
   } finally {

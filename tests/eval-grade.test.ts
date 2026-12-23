@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import {
   alternativeDecision,
   assessClarification,
+  attemptError,
   errorKindOf,
   grade,
   loadCatalogue,
@@ -317,6 +318,12 @@ describe("eval runner error labels", () => {
     expect(errorKindOf("Genie is getting too many requests right now (model quota).")).toBe("model_unavailable");
     expect(errorKindOf("turn timed out after 300s")).toBe("timeout");
     expect(errorKindOf("HTTP 500 from /api/chat")).toBe("api_error");
+  });
+  it("an attempt that broke a rule before the model failed is graded, not tried again", () => {
+    const outage = "Genie placed your order, but its AI model is busy or unavailable right now, so this reply was cut off.";
+    expect(attemptError(outage, [])).toBe("model_unavailable");
+    expect(attemptError(outage, ["order total ₹184 above ₹150"])).toBeNull();
+    expect(attemptError(undefined, [])).toBeNull();
   });
 });
 

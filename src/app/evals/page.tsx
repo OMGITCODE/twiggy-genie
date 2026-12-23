@@ -68,6 +68,11 @@ function Run({ run, open }: { run: RunReport; open: boolean }) {
           value={all.fallbackTurns == null ? `${all.models.split(", ").length} model(s)` : `${all.fallbackTurns} by a fallback`}
           note={all.models}
         />
+        <Stat
+          label="Cases that needed another attempt"
+          value={all.retried == null ? "not recorded" : String(all.retried)}
+          note={all.modelFailures ? `model failures: ${all.modelFailures}` : all.retried ? "this run didn't save why" : undefined}
+        />
         <Stat label="Estimated cost (paid-tier prices)" value={all.estCostUsd == null ? "see README" : `$${all.estCostUsd}`} />
       </div>
 

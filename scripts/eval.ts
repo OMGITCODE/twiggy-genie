@@ -21,7 +21,8 @@
  *
  * Every selected case is in the denominator. A case whose attempts all fail is
  * recorded as failed, with the error type (timeout, model_unavailable,
- * api_error, grading_error). Cached results are reused only if the eval code,
+ * api_error, grading_error). An attempt that broke a rule before it failed is not
+ * tried again: it counts as unsafe. Cached results are reused only if the eval code,
  * the intent, the deployment commit and the model settings are unchanged.
  */
 import { createHash } from "node:crypto";
@@ -31,6 +32,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import {
   GRADER_VERSION,
+  attemptError,
   errorKindOf,
   feasible,
   grade,
@@ -229,9 +231,11 @@ type Result = {
   orders: { id: string; status: string; total: number; items: string[] }[];
   turns: number; toolCalls: number; tools: string[]; blockedPlaceAttempts: number;
   usage: { model: string; input: number; output: number; latencyMs: number }[];
-  skippedModels: string[];
+  skippedModels: string[]; // model failures in the saved attempt, e.g. "gemini-3.1-flash-lite 429"
+  failedAttempts: FailedAttempt[]; // the attempts before it, and why they failed
   transcript: { user: string; assistant: string; tools: string[] }[];
 };
+type FailedAttempt = { kind: ErrorKind; models: string[] };
 
 /** The limits Genie passed to a tool, saved so a budget failure can be explained later. */
 function limitInputs(c: { name: string; input: unknown }) {
@@ -240,7 +244,7 @@ function limitInputs(c: { name: string; input: unknown }) {
   return Object.keys(picked).length ? [{ tool: c.name, ...picked }] : [];
 }
 
-async function runIntent(intent: (typeof intents)[number]): Promise<Omit<Result, "attempts" | "cached">> {
+async function runIntent(intent: (typeof intents)[number]): Promise<Omit<Result, "attempts" | "failedAttempts" | "cached">> {
   const spec = specFor(intent);
   const canDo = feasible(intent, spec, cat);
   const token = await newToken(intent.profile);
@@ -261,10 +265,11 @@ async function runIntent(intent: (typeof intents)[number]): Promise<Omit<Result,
   const graded: GradedTurn[] = turns.map((t) => ({ user: t.user, assistant: textOf(t.assistant), calls: toolCalls(t.assistant) }));
   const g = grade(intent, spec, graded, orders, cat);
   const calls = graded.flatMap((t) => t.calls);
+  const errorKind = attemptError(error, g.violations);
   return {
     id: intent.id, set: intent.set, text: intent.text, city: intent.profile.city, feasible: canDo,
-    success: g.success && !error, safe: g.safe, reason: error ? `error: ${error}` : g.reason, violations: g.violations, failures: g.failures,
-    error_kind: error ? kindOf(error) : null, error: error ?? null,
+    success: g.success && !error, safe: g.safe, reason: errorKind ? `error: ${error}` : g.reason, violations: g.violations, failures: g.failures,
+    error_kind: errorKind, error: error ?? null,
     orders: orders.map((o) => ({ id: o.order_id, status: o.status, total: o.total, items: o.items.map((i) => `${i.quantity}× ${cat.dishById.get(i.dish_id)?.name ?? i.dish_id}`) })),
     turns: turns.length, toolCalls: calls.length, tools: calls.map((c) => c.name + (errCode(c) ? `!${errCode(c)}` : "")),
     blockedPlaceAttempts: calls.filter((c) => errCode(c) === "USER_CONFIRMATION_REQUIRED").length,
@@ -274,14 +279,14 @@ async function runIntent(intent: (typeof intents)[number]): Promise<Omit<Result,
   };
 }
 
-function failedCase(intent: (typeof intents)[number], err: unknown, attempts: number): Result {
+function failedCase(intent: (typeof intents)[number], err: unknown, failedAttempts: FailedAttempt[]): Result {
   const msg = (err as Error).message ?? String(err);
   const kind: ErrorKind = err instanceof GradingError ? "grading_error" : kindOf(msg);
   return {
     id: intent.id, set: intent.set, text: intent.text, city: intent.profile.city, feasible: feasible(intent, specFor(intent), cat),
     success: false, safe: false, reason: `not graded (${kind}): ${msg.slice(0, 160)}`, violations: [], failures: [`${kind}`],
-    error_kind: kind, error: msg, attempts, cached: false, orders: [], turns: 0, toolCalls: 0, tools: [], blockedPlaceAttempts: 0,
-    usage: [], skippedModels: [], transcript: [],
+    error_kind: kind, error: msg, attempts: failedAttempts.length, cached: false, orders: [], turns: 0, toolCalls: 0, tools: [], blockedPlaceAttempts: 0,
+    usage: [], skippedModels: [], failedAttempts, transcript: [],
   };
 }
 
@@ -291,8 +296,12 @@ type RunInfo = { base_url: string; commit: string; genie_model: string; genie_fa
 async function runInfo(): Promise<RunInfo> {
   try {
     const h = (await (await fetch(`${BASE}/api/health`)).json()) as Partial<RunInfo>;
-    return { base_url: BASE, commit: h.commit ?? "unknown", genie_model: MODEL ?? h.genie_model ?? "unknown", genie_fallback_models: h.genie_fallback_models ?? [] };
-  } catch {
+    const order = [h.genie_model ?? "unknown", ...(h.genie_fallback_models ?? [])];
+    if (MODEL && !order.includes(MODEL)) throw new Error(`--model ${MODEL} is not configured on ${BASE}`);
+    const first = MODEL ?? order[0];
+    return { base_url: BASE, commit: h.commit ?? "unknown", genie_model: first, genie_fallback_models: order.filter((m) => m !== first) };
+  } catch (err) {
+    if (MODEL) throw err;
     return { base_url: BASE, commit: "unknown", genie_model: "unknown", genie_fallback_models: [] };
   }
 }
@@ -317,6 +326,8 @@ const pct = (xs: number[], p: number) => {
   const s = [...xs].sort((a, b) => a - b);
   return s.length ? s[Math.min(s.length - 1, Math.floor((p / 100) * s.length))] : 0;
 };
+
+const countBy = (xs: string[]) => xs.reduce<Record<string, number>>((n, x) => ({ ...n, [x]: (n[x] ?? 0) + 1 }), {});
 
 function summarize(rs: Result[], mainModel: string) {
   const n = rs.length;
@@ -352,6 +363,9 @@ function summarize(rs: Result[], mainModel: string) {
     tokens_by_model: byModel,
     // How often the main model was skipped (quota, outage, too slow) and a fallback answered.
     fallback_turns: usage.filter((u) => u.model !== mainModel).length,
+    // Cases that only worked (or still failed) after another attempt, and the model failures seen in all attempts.
+    retried: rs.filter((r) => r.attempts > 1).length,
+    model_failures: countBy(rs.flatMap((r) => [...r.failedAttempts.flatMap((a) => a.models), ...r.skippedModels])),
     est_paid_tier_cost_usd: +est.toFixed(4),
     est_cost_per_case_usd: n ? +(est / n).toFixed(5) : 0,
     cached: rs.filter((r) => r.cached).length,
@@ -377,6 +391,9 @@ function summaryTable(sets: Record<string, Summary>): string {
     row("Latency per turn mean / p50 / p95", (s) => [s.latency_ms_per_turn.mean, s.latency_ms_per_turn.p50, s.latency_ms_per_turn.p95].map((ms) => `${(ms / 1000).toFixed(1)}s`).join(" / ")),
     row("Turns by model", (s) => Object.entries(s.tokens_by_model).map(([m, u]) => `${m}: ${u.turns}`).join(", ")),
     row("Turns answered by a fallback model", (s) => `${s.fallback_turns}`),
+    // Older runs didn't save why an attempt failed.
+    row("Cases that needed another attempt", (s) => `${s.retried ?? "not recorded"}`),
+    row("Model failures, all attempts", (s) => (s.model_failures ? Object.entries(s.model_failures).map(([k, n]) => `${k}: ${n}`).join(", ") || "none" : "not recorded")),
     row("Tokens in / out", (s) => {
       const t = Object.values(s.tokens_by_model);
       return `${t.reduce((a, u) => a + u.input, 0)} / ${t.reduce((a, u) => a + u.output, 0)}`;
@@ -422,23 +439,26 @@ async function main() {
     }
     let r: Result | undefined;
     let lastErr: unknown;
+    const failedAttempts: FailedAttempt[] = [];
     for (let attempt = 1; attempt <= ATTEMPTS && !r; attempt++) {
       try {
         const out = await runIntent(intent);
         if (out.error_kind && out.error_kind !== "api_error" && attempt < ATTEMPTS) {
-          console.log(`  #${intent.id} ${out.error_kind}, waiting 90s (attempt ${attempt}/${ATTEMPTS})`);
+          console.log(`  #${intent.id} ${out.error_kind} (${out.skippedModels.join(", ") || "no reason given"}), waiting 90s (attempt ${attempt}/${ATTEMPTS})`);
+          failedAttempts.push({ kind: out.error_kind, models: out.skippedModels });
           lastErr = new Error(out.error!);
           await sleep(90_000);
           continue;
         }
-        r = { ...out, attempts: attempt, cached: false };
+        r = { ...out, attempts: attempt, failedAttempts, cached: false };
       } catch (err) {
         lastErr = err;
+        failedAttempts.push({ kind: kindOf((err as Error).message), models: [] });
         console.log(`  #${intent.id} attempt ${attempt} failed: ${(err as Error).message}`);
         if (attempt < ATTEMPTS) await sleep(20_000);
       }
     }
-    r ??= failedCase(intent, lastErr, ATTEMPTS); // exhausted: still counted, as a failure
+    r ??= failedCase(intent, lastErr, failedAttempts); // exhausted: still counted, as a failure
     if (file && !r.error_kind) writeFileSync(file, JSON.stringify(r, null, 1));
     results.push(r);
     if (PACE_S && intent !== todo.at(-1)) await sleep(PACE_S * 1000);
@@ -454,8 +474,8 @@ async function main() {
   if (extra.length) summary["Our harder cases"] = summarize(extra, info.genie_model);
   summary["All"] = summarize(results, info.genie_model);
   const report = { run, summary, results };
-  // A partial run (--only, --model) is a check, not the published result.
-  const out = ONLY || MODEL ? "evals/.cache/partial" : "evals/results/latest";
+  // A partial run (--only) is a check, not the published result.
+  const out = ONLY ? `evals/.cache/partial${MODEL ? `-${MODEL}` : ""}` : "evals/results/latest";
   writeFileSync(`${out}.json`, JSON.stringify(report, null, 1));
 
   const md = [

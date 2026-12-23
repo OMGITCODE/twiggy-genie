@@ -395,14 +395,14 @@ export async function setCartLimits(
       throw new AppError(
         "LIMIT_RAISE_NOT_ALLOWED",
         `The user's spending cap is ₹${cart.maxTotal} and it stays. Accepting an alternative is not permission to spend more: offer something within ₹${cart.maxTotal}, ` +
-          `or ask the user. Only if they clearly say so (for example "increase my budget to ₹${input.max_total ?? "200"}"), call set_cart_limits again with their exact words in user_request.`,
+          `or ask the user. Only if they clearly say so (for example "${input.max_total ? `increase my budget to ₹${input.max_total}` : "remove my budget"}"), call set_cart_limits again with their exact words in user_request.`,
         { max_total: cart.maxTotal },
       );
     }
     if (looser(cart.maxEtaMinutes, input.max_eta_minutes) && !asksToRelaxEta(input.user_request, input.max_eta_minutes ?? null)) {
       throw new AppError(
         "LIMIT_RAISE_NOT_ALLOWED",
-        `The user's delivery-time limit is ${cart.maxEtaMinutes} minutes and it stays. Ask the user first, then send their exact words in user_request (for example "45 minutes is fine").`,
+        `The user's delivery-time limit is ${cart.maxEtaMinutes} minutes and it stays. Ask the user first, then send their exact words in user_request (for example "${input.max_eta_minutes ? `${input.max_eta_minutes} minutes is fine` : "remove the time limit"}").`,
         { max_eta_minutes: cart.maxEtaMinutes },
       );
     }
