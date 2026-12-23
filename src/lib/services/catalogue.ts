@@ -208,8 +208,15 @@ export async function searchRestaurants(db: DB, userId: string, params: SearchPa
     top_dishes: matches.slice(0, DISHES_PER_RESTAURANT),
   }));
 
+  const showExtras = hits.length === 0;
+  // An AI client may add a cuisine or a rating that the user never asked for. If that filter hides every match, say so.
+  const { cuisine, min_rating, ...withoutFilter } = params;
+  const fitWithoutFilter: number =
+    showExtras && (cuisine || min_rating) ? (await searchRestaurants(db, userId, { ...withoutFilter, page: 1 })).total_matches : 0;
+
+  const noMatch = tokens.length > 0 && !queryMatchedSomething && !fitWithoutFilter;
   let didYouMean: string[] = [];
-  if (tokens.length && !queryMatchedSomething) {
+  if (noMatch) {
     didYouMean = rs
       .map((r) => ({ name: r.name, s: similarity(r.name, params.query!) }))
       .filter((x) => x.s > 0.35)
@@ -218,7 +225,6 @@ export async function searchRestaurants(db: DB, userId: string, params: SearchPa
       .map((x) => x.name);
   }
 
-  const showExtras = hits.length === 0;
   return {
     city: profile.city,
     applied_rules: describeRules(ctx, priceCap, etaCap),
@@ -231,17 +237,19 @@ export async function searchRestaurants(db: DB, userId: string, params: SearchPa
     ...(showExtras && blocked.length ? { blocked_matches: blocked.slice(0, 5) } : {}),
     ...(showExtras && nearMisses.length ? { near_misses: nearMisses.sort(dishOrder).slice(0, 3) } : {}),
     ...(showExtras && closedMatches.length ? { closed_matches: closedMatches.slice(0, 3) } : {}),
-    ...(tokens.length && !queryMatchedSomething
-      ? { no_match: { code: "NO_MATCHING_RESTAURANT", query: params.query, did_you_mean: didYouMean } }
-      : {}),
-    message: searchMessage(hits.length, blocked.length, nearMisses.length, closedMatches.length, !queryMatchedSomething && tokens.length > 0),
+    ...(noMatch ? { no_match: { code: "NO_MATCHING_RESTAURANT", query: params.query, did_you_mean: didYouMean } } : {}),
+    message: searchMessage(hits.length, blocked.length, nearMisses.length, closedMatches.length, noMatch, fitWithoutFilter),
   };
 }
 
-function searchMessage(found: number, blocked: number, near: number, closed: number, noMatch: boolean): string {
+function searchMessage(found: number, blocked: number, near: number, closed: number, noMatch: boolean, fitWithoutFilter: number): string {
   if (found > 0) return `Found ${found} restaurant(s) with dishes that fit all the user's rules. Use dish_id values with add_to_cart.`;
   if (noMatch) return "Nothing in the user's city matches that name. Ask the user which restaurant or dish they meant (see did_you_mean). Do not guess.";
-  const parts = ["No dish fits every rule."];
+  const parts = [
+    fitWithoutFilter
+      ? `The cuisine or rating filter hides every match: ${fitWithoutFilter} restaurant(s) fit all the user's rules without it. Search again without it. If the user asked for that cuisine or rating, say that it has nothing for them, and let them choose something else.`
+      : "No dish fits every rule.",
+  ];
   if (blocked) parts.push("Some requested dishes are blocked by the user's allergies or diet (blocked_matches): explain this and never order them.");
   if (near) parts.push("near_misses break exactly one of the user's limits: you may suggest one, but ask before relaxing any limit.");
   if (closed) parts.push("Some matching restaurants are closed right now and cannot take orders.");

@@ -79,9 +79,9 @@ export function buildMcpServer(db: DB, userId: string): McpServer {
       inputSchema: {
         diet: dietFilter,
         query: z.string().max(100).optional().describe('Restaurant name, dish name or cuisine, e.g. "paneer biryani", "Chinese"'),
-        cuisine: z.string().max(40).optional().describe("Exact cuisine filter, e.g. North Indian, Chinese, Desserts"),
+        cuisine: z.string().max(40).optional().describe("Exact cuisine filter, e.g. North Indian, Chinese, Desserts. A diet like jain is not a cuisine. Leave it out unless the user asked for a cuisine: it hides all others"),
         max_price: z.number().int().positive().optional().describe("Highest price per dish in rupees. Only a filter for this search: save the user's spending cap with set_cart_limits"),
-        min_rating: z.number().min(0).max(5).optional(),
+        min_rating: z.number().min(0).max(5).optional().describe("Leave it out unless the user asked for a rating"),
         max_eta_minutes: z.number().int().positive().optional().describe("Latest acceptable delivery time in minutes"),
         min_spice: z.number().int().min(0).max(5).optional().describe("0 = not spicy, 5 = very spicy. 'Spicy' usually means 3+"),
         max_spice: z.number().int().min(0).max(5).optional(),

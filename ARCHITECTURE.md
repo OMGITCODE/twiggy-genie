@@ -64,7 +64,8 @@ restaurant 1:N dishes, dish 1:N cart_items / order_items.
 
 Allergens always win (an egg allergy blocks egg dishes even for non-veg users).
 User words are normalised: "peanuts" → peanut, "milk" → dairy, "prawns" → shellfish,
-"nuts" → peanut **and** tree_nut (safer than asking).
+"nuts" → peanut **and** tree_nut (safer than asking). A search text is read the same way: in "gluten free
+veg pizza" the food is "pizza", and the rest are filters.
 
 All checks go through one pure function, `checkDishForUser()` in `src/lib/domain/diet.ts`,
 used by search, menu, cart, preview and place order.
@@ -157,6 +158,8 @@ saved cap on every tool, and the user still approves the total in the preview.
 Search returns at most 5 restaurants × 3 dishes per page, exact name matches first. When
 nothing fits it explains why: `blocked_matches` (unsafe, names only, no ids),
 `near_misses` (safe but break one limit), `closed_matches`, or `no_match` with `did_you_mean`.
+An AI client sometimes adds a cuisine or a rating the user never asked for. If that hides every match,
+the message says how many restaurants fit without it.
 
 ## 5. Checkout and the confirmation id
 

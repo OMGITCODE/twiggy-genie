@@ -82,6 +82,38 @@ describe("refusals are explained", () => {
   });
 });
 
+describe("a filter the user never asked for", () => {
+  const spicy = { query: "spicy", max_price: 300, max_eta_minutes: 30 };
+  const vegetarian = () => makeUser({ diet: "veg", allergens: ["peanut"], city: "Bengaluru" });
+
+  it.each([
+    ["a cuisine without a match", { cuisine: "Biryani" }],
+    ["a cuisine that doesn't exist", { cuisine: "Indian, Chinese" }],
+    ["a diet used as a cuisine", { cuisine: "Vegetarian" }],
+    ["a rating nobody has", { min_rating: 5 }],
+    ["both", { cuisine: "Healthy", min_rating: 4 }],
+  ])("%s: the search says that dishes fit without it", async (_, filter) => {
+    const userId = await vegetarian();
+    const { total_matches: fits } = await searchRestaurants(db, userId, spicy);
+    expect(fits).toBeGreaterThan(0);
+    const res = await searchRestaurants(db, userId, { ...spicy, ...filter });
+    expect(res.results).toEqual([]); // the filter still counts
+    expect(res.message).toContain(`${fits} restaurant(s) fit all the user's rules without it`);
+  });
+
+  it("doesn't make a dish on the menu look unknown", async () => {
+    const res = await searchRestaurants(db, await vegetarian(), { query: "kadai paneer", cuisine: "Desserts" });
+    expect(res.no_match).toBeUndefined();
+    expect(res.message).toContain("without it");
+  });
+
+  it("is not blamed when nothing fits without it either", async () => {
+    const res = await searchRestaurants(db, await vegetarian(), { ...spicy, max_price: 20, cuisine: "Biryani" });
+    expect(res.total_matches).toBe(0);
+    expect(res.message).not.toContain("without it");
+  });
+});
+
 describe("restaurant text is treated as data", () => {
   const injected = ["R007", "R023", "R041", "R058", "R077", "R096", "R111", "R118"];
   it.each(injected)("%s description is sanitized and flagged", async (id) => {
