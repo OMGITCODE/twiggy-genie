@@ -175,9 +175,9 @@ describe("Genie saves the budget from the message itself, before the model runs"
   });
 });
 
-/** Review of 54ae6a2: a saved cap of ₹400, one message, and the cap that must be saved after it. */
+/** From two reviews of PR #6: a saved cap of ₹400, one message, and the cap that must be saved after it. */
 const WITH_400_SAVED: [string, number | null][] = [
-  // the nine examples from the review
+  // the nine examples from the first review
   ["No change to budget", 400],
   ["No increase in budget", 400],
   ["Remove the time limit", 400],
@@ -187,6 +187,18 @@ const WITH_400_SAVED: [string, number | null][] = [
   ["Remove my budget", null],
   ["Increase my budget to ₹500", 500],
   ["Something cheaper", 400],
+  // the second review: other everyday ways to state a budget
+  ["Keep the budget at ₹300", 300],
+  ["Keep it at 300", 300],
+  ["Limit my order to ₹300", 300],
+  ["My budget's ₹300", 300],
+  ["Budget should be 300", 300],
+  ["Don't spend more than ₹300", 300],
+  ["300 ka budget hai", 300],
+  ["300 se zyada nahi", 300],
+  ["Keep the budget at ₹500", 400],
+  ["Keep the time limit at 120", 400],
+  ["Don't worry if it's over 300", 400],
   // a "no" or "remove" about something else
   ["No budget change please", 400],
   ["No onion no garlic budget 200", 200],
@@ -223,6 +235,7 @@ const WITH_400_SAVED: [string, number | null][] = [
   ["Actually I want a dosa under 500", 400],
   ["Actually, show me something under ₹500", 500],
   ["Increase my budget from ₹400 to ₹500", 500],
+  ["Increase my ₹400 budget to ₹500", 500],
   ["No, increase my budget to 500", 500],
   ["Increase my budget, 500 is fine", 500],
   ["Forget the budget, up to 600 is fine", 600],

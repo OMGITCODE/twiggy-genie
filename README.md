@@ -289,7 +289,7 @@ npm run eval -- http://localhost:3000          # another deployment
 npm run eval -- --readme                       # rewrite the "Latest results" table from latest.json
 ```
 
-### What `npm test` covers (379 tests, all passing; `npm run test:report` saves the count for `/evals`)
+### What `npm test` covers (391 tests, all passing; `npm run test:report` saves the count for `/evals`)
 
 - diet and allergen rules, ETA, text matching, the injection sanitizer (including reworded attacks);
 - search never returns a closed restaurant or a dish that breaks the user's diet or allergies, in all 6 cities;
@@ -310,7 +310,7 @@ npm run eval -- --readme                       # rewrite the "Latest results" ta
   the real chat route tells the user when a model fails before, during or after an order;
 - budget: what counts as a cap, a raise or neither; a real MCP client can't go over a saved cap with an
   alternative, a swap, a bigger inline cap or clear_cart (`tests/budget.test.ts`);
-- budget wording: 62 messages with ₹400 saved ("no change to budget", "remove the time limit", "budget
+- budget wording: 74 messages with ₹400 saved ("no change to budget", "keep the budget at ₹300", "budget
   hata do"). After each one the test reads the saved cart: the budget is right, and the diet, allergies
   and time limit are unchanged. A model that makes up "remove my budget" is refused;
 - memory: past orders and favourites re-checked against today's rules; reorder never places an order;
@@ -349,7 +349,7 @@ AI tools are allowed in this round; this log records where they helped and how t
 
 | Date | Tool | What it helped with | How I checked it |
 |---|---|---|---|
-| 23 Dec | Claude | Budget rules, after my review found that "No change to budget", "Remove the time limit" and "No peanuts budget 300" all removed the saved budget. A removal must now be a whole request about money | Wrote my examples as tests first and saw them fail. Then compared the old and new rules on about 340 sentences, and joined harmless phrases in 447,000 ways: none raised or removed a budget |
+| 23 Dec | Claude | Budget rules, after my review found that "No change to budget", "Remove the time limit" and "No peanuts budget 300" all removed the saved budget. A removal must now be a whole request about money | Wrote my examples as tests first and saw them fail. Then checked the new rules on about 450 sentences, and joined harmless phrases in 464,000 ways: none wrongly raised or removed a budget |
 | 23 Dec | Claude | Fix for eval failure #34 (a ₹184 alternative after "a dessert under 150"), strengthened after my review: the first version only covered Genie | Tests through a real MCP client (alternative, swap, clear_cart, raise without permission) and a turn-by-turn budget conversation. Checking the data showed that nothing in Hyderabad costs ₹150 or less, so the right answer there is "nothing fits", not an order |
 | 21 Dec | Claude | Weather-aware suggestions and Hinglish search words | Unit tests with a fake weather API (rain, heat, cold, cache, timeout and errors) and database search tests for "kuch teekha chahiye" and "kuch meetha". The container could not reach the weather API, so the real call is checked on the live site at `/api/weather` |
 | 21 Dec | Claude | Voice ordering (Web Speech API): mic input that only fills the box, optional read-aloud | Unit tests with a fake microphone and speaker; the browser test drives a fake mic and checks nothing is sent by itself. It also caught the new mic button making the phone page scroll sideways, fixed |

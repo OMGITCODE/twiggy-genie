@@ -14,9 +14,12 @@
  */
 export type BudgetWords = { kind: "cap" | "change"; amount: number } | { kind: "remove" } | null;
 
+/** "Don't spend more than 300" is a cap, not a "don't": it is read as "max 300". */
+const NOT_OVER = /\b(?:dont|do not|never|cant|cannot|should not|not|nothing)(?: (?:want|to|spend|pay|afford|go|show|me|anything))* (?:more than|over|above|beyond|exceed|cross) (?=\d)/g;
 /** "₹1,500" -> "1500", so amounts are easy to match. */
 const clean = (text: string) =>
-  text.toLowerCase().replace(/[’']/g, "").replace(/(\d),(?=\d)/g, "$1").replace(/₹|\brs\.?(?=\s*\d)|\binr\b/g, " ").replace(/\bactually,/g, "actually").replace(/\n+/g, ". ").replace(/\s+/g, " ").trim();
+  text.toLowerCase().replace(/\bbudget[’']s\b/g, "budget is").replace(/[’']/g, "").replace(/(\d),(?=\d)/g, "$1").replace(/₹|\brs\.?(?=\s*\d)|\binr\b/g, " ")
+    .replace(/\bactually,/g, "actually").replace(/\n+/g, ". ").replace(/\s+/g, " ").replace(NOT_OVER, "max ").trim();
 
 /** A message is read part by part, so "no peanuts" can't change what "budget 300" means. */
 const partsOf = (t: string) => t.split(/[.,!?;&]| - | (?:and|but|then|so|because|with|aur|lekin) /).map((p) => p.trim()).filter(Boolean);
@@ -40,7 +43,7 @@ const AFTER = "(?:please|pls|na|yaar|bhai|now|today|completely|this time|for (?:
 
 const CHANGE = [
   // "increase my budget to 200", "raise the budget from 150 to 200", "make the limit 200". Not "no change budget 200".
-  new RegExp(String.raw`(?<!\bno (?:budget )?)\b${RAISE}(?: ${OWN})* ${BUDGET}\b(?:[^\d]*(?:\bfrom \d+ )?\b(?:to|upto)(?: about| around)? ?|(?: (?:limit|cap|is|at|as|of|ko|for (?:now|today|tonight|this order)))*[:= ]+)${MONEY}`),
+  new RegExp(String.raw`(?<!\bno (?:budget )?)\b${RAISE}(?: ${OWN}| \d+)* ${BUDGET}\b(?:[^\d]*(?:\bfrom \d+ )?\b(?:to|upto)(?: about| around)? ?|(?: (?:limit|cap|is|at|as|of|ko|for (?:now|today|tonight|this order)))*[:= ]+)${MONEY}`),
   // "my budget is now 200", "budget badha do 200", "budget 200 kar do"
   new RegExp(String.raw`\b${BUDGET}\b[^\d]*\b(?:now|badha\w*)(?: (?:at|to|is|do|ke|kar))* ?${MONEY}`),
   new RegExp(String.raw`\b${BUDGET}\b[^\d]*${MONEY}(?: (?:rupees|rupaye|rs|tak))* (?:kar do|kardo|karo|now)\b`),
@@ -51,16 +54,20 @@ const CHANGE = [
 ];
 const CAP = [
   new RegExp(String.raw`\b(?:under|below|within|less than|cheaper than|up to|upto|max|maximum|at most|(?:not|no) more than)\b(?: of| is)? ?${MONEY}`),
-  new RegExp(String.raw`\b${BUDGET}\b(?: of| is| hai|:)* ?${MONEY}`),
+  // "my budget is 300", "budget should be 300", "a 300 budget", "300 ka budget hai"
+  new RegExp(String.raw`\b${BUDGET}\b(?: (?:of|is|at|hai|only|just|sirf|strictly|(?:should|will|would) be)| ?[:=])* ?${MONEY}`),
+  new RegExp(String.raw`${MONEY}(?: (?:rupees|rupaye|rs))?(?: ka)? budget\b`),
+  // "keep the budget at 300", "limit it to 300". Here "limit" must be the verb, not "the time limit to 45".
+  new RegExp(String.raw`\b(?:keep|restrict|stick|(?<!\b(?:${OWN}|time|delivery|eta|budget|spending|money) )(?:limit|cap))(?: (?:it|budget|spending|limit|cap|${OWN}))* (?:at|to) ${MONEY}`),
   new RegExp(String.raw`\b(?:only|just) (?:have|got|spend) ?${MONEY}|\bhave only ?${MONEY}`),
-  new RegExp(String.raw`${MONEY}\s*(?:rupees|rupaye|rupay|rs)?\s*(?:ke andar|ke neeche|se kam|se neeche|tak|max|or less|or under)\b`),
+  new RegExp(String.raw`${MONEY}\s*(?:rupees|rupaye|rupay|rs)?\s*(?:ke andar|ke neeche|se kam|se neeche|se (?:zyada|jyada|upar) (?:nahi|nahin|mat)|tak|max|or less|or under)\b`),
 ];
 // After "forget my budget" or "increase my budget": "make it 500", "500 is fine".
 const NEW_AMOUNT = new RegExp(String.raw`\b(?:set|make|keep|put)(?: (?:it|that|this|to|at|a|new|one))* ?${MONEY}|${MONEY} (?:(?:is|will be|should be) )?(?:fine|ok|okay|enough|chalega)\b`);
 
 /** "limit 45" or "deliver within 30" can be minutes: no dish costs under ₹92, so a small number needs the word budget. */
 const maybeMinutes = (amount: number, matched: string, part: string) =>
-  amount <= 90 && !/\b(budget|spending)\b/.test(matched) && (/\b(limit|cap|within)\b/.test(matched) || /\b(time|eta|deliver\w*|arriv\w*|reach\w*)\b/.test(part));
+  amount <= 90 && !/\b(budget|spending)\b/.test(matched) && (/\b(limit|cap|within|keep|restrict|stick)\b/.test(matched) || /\b(time|eta|deliver\w*|arriv\w*|reach\w*)\b/.test(part));
 
 const firstAmount = (patterns: RegExp[], parts: string[]): number | null => {
   for (const pattern of patterns) {
