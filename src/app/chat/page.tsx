@@ -199,7 +199,8 @@ export default function ChatPage() {
   if (loggedOut) {
     return (
       <p>
-        Please <Link className="text-orange-700 underline" href="/login">log in</Link> to chat with Genie.
+        Please <Link className="text-orange-700 underline" href="/login">log in</Link> or{" "}
+        <Link className="text-orange-700 underline" href="/signup">sign up</Link> to chat with Genie.
       </p>
     );
   }

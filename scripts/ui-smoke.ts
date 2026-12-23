@@ -1,5 +1,6 @@
 /**
  * Browser smoke test of the website (Playwright, headless Chromium):
+ *   the README's test logins work, then:
  *   sign up -> log out -> log in -> chat page -> send a message -> a reply renders,
  *   the tool card shows, the cart panel refreshes after the tool result, and the
  *   page throws no runtime errors. Then: dish cards and the confirmation card
@@ -20,6 +21,7 @@
  */
 import { chromium, type Page } from "playwright";
 import { FINISH_REPLY } from "../src/lib/genie/consent";
+import { TEST_LOGINS } from "./seed";
 
 const BASE = (process.argv.find((a) => a.startsWith("http")) ?? "http://localhost:3000").replace(/\/$/, "");
 
@@ -69,6 +71,15 @@ const outageAfterOrderTurn = () =>
     tool("call_mock_5", "place_order", {}, { order_id: "ord_mock", total: 286, eta_minutes: 38, items: [{ name: "Masala Dosa (Regular)", quantity: 1 }] }),
   );
 
+async function checkTestLogins(page: Page) {
+  for (const { email, password } of TEST_LOGINS) {
+    const res = await page.request.post(`${BASE}/api/auth/login`, { data: { email, password } });
+    if (!res.ok()) throw new Error(`UI smoke failed: the test login ${email} returned ${res.status()}`);
+  }
+  await page.request.post(`${BASE}/api/auth/logout`);
+  console.log("ok  the test logins from the README work");
+}
+
 async function signUpAndLogIn(page: Page) {
   const email = `smoke-${Date.now()}@example.com`;
   const password = "smoke-test-123";
@@ -86,6 +97,7 @@ async function signUpAndLogIn(page: Page) {
   await page.getByPlaceholder("Password").fill(password);
   await page.getByRole("button", { name: /log in/i }).click();
   await page.waitForURL("**/profile", { timeout: 15_000 });
+  if (await page.getByRole("link", { name: "Sign up" }).count()) throw new Error("UI smoke failed: the header still offers Sign up after logging in");
   console.log("ok  log out -> log in");
 }
 
@@ -98,6 +110,7 @@ async function main() {
     throw new Error(`UI smoke failed: ${msg}`);
   };
   try {
+    await checkTestLogins(page);
     await signUpAndLogIn(page);
 
     // Real streams send an error a moment after the last message, so the mocked ones do too.

@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { LoginLinks } from "@/components/LoginLinks";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -18,8 +19,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
             <Link href="/chat" className="hover:underline">Genie</Link>
             <Link href="/profile" className="hover:underline">Profile</Link>
             <Link href="/evals" className="hover:underline">Evals</Link>
-            <Link href="/login" className="hover:underline">Log in</Link>
-            <Link href="/signup" className="rounded bg-orange-600 px-3 py-1 text-white hover:bg-orange-700">Sign up</Link>
+            <LoginLinks />
           </nav>
         </header>
         <main className="mx-auto w-full max-w-5xl flex-1 px-3 py-4 sm:px-4 sm:py-8">{children}</main>

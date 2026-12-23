@@ -14,10 +14,17 @@ Three pieces in one Next.js app:
 
 Design decisions and trade-offs: [ARCHITECTURE.md](ARCHITECTURE.md).
 
-**Try it:** open the live app, click **Sign up** (any email and a password of 8+ characters; no email is
-sent), set your city, diet and allergies on the Profile page, then open **Genie**. There is no shared
-demo account on purpose: every account is private, and a fresh one takes 20 seconds. For automated
-tests, get a token instead (below).
+**Try it:** open the live app, log in with a test account, then open **Genie**.
+
+| Test login | Password | Profile |
+|---|---|---|
+| `veg@twiggy.test` | `twiggy-test-2026` | Vegetarian, allergic to peanuts, Bengaluru, usual budget ₹500 |
+| `nonveg@twiggy.test` | `twiggy-test-2026` | Non-vegetarian, allergic to egg, Hyderabad, no usual budget |
+
+Everyone shares these two accounts, so you may find another visitor's cart or orders in them. Each deploy
+sets their profiles back to this table. For a private account, click **Sign up** (any email and a password
+of 8+ characters; no email is sent) and set your city, diet and allergies. It takes 20 seconds. For
+automated tests, get a token instead (below).
 
 | Genie on a laptop | On a phone | `/evals` |
 |---|---|---|
@@ -60,7 +67,7 @@ Website users can create a personal token on the **Profile** page.
 **Checked with an independent client:** `npm run mcp:smoke -- https://twiggy-genie-rho.vercel.app` uses
 the official MCP TypeScript SDK client over HTTP (not Genie). It lists the tools, finds a dish, adds it,
 previews, places the order, checks that the same confirmation id can't be used again, tracks and cancels
-it, and checks that another user gets `ORDER_NOT_FOUND`. Last run against the live site: 21 Dec 2026,
+it, and checks that another user gets `ORDER_NOT_FOUND`. Last run against the live site: 23 Dec 2026,
 passed.
 
 ## Run locally
@@ -70,7 +77,7 @@ Requirements: Node 22+, Postgres 16 (or a Neon database).
 ```bash
 cp .env.example .env          # set DATABASE_URL and TEST_DATABASE_URL
 npm install
-npm run db:setup              # migrations + seed (120 restaurants, 3,000 dishes); safe to re-run
+npm run db:setup              # migrations + seed (120 restaurants, 3,000 dishes, 2 test logins); safe to re-run
 npm run dev                   # http://localhost:3000
 npm run typecheck && npm run lint
 npm test                      # unit + integration tests (uses TEST_DATABASE_URL, never DATABASE_URL)
@@ -155,7 +162,7 @@ Five kinds of checks. Only the first two go through the Genie agent and a real m
 | Additional agent eval | Our 10 harder cases ([`evals/extra-intents.json`](evals/extra-intents.json)) through `/api/chat` | `npm run eval` | Yes (Gemini) |
 | Deterministic regression tests | Vitest against a real Postgres, including 20 targeted regression cases over a real MCP client (in-process transport) | `npm test` | No |
 | Direct MCP integration test | Official MCP SDK client over HTTP: full order, replay refused, cancel, another user can't see it | `npm run mcp:smoke` | No |
-| Browser smoke test | Headless Chromium: sign up, log in, chat with a **mocked** Genie stream, cart refresh, dish and confirmation cards, Confirm by keyboard sends a clear yes, outage message, what Try again sends, phone layout, voice with a fake microphone and speaker, no runtime errors | `npm run ui:smoke` | No |
+| Browser smoke test | Headless Chromium: test logins, sign up, log in, chat with a **mocked** Genie stream, cart refresh, dish and confirmation cards, Confirm by keyboard sends a clear yes, outage message, what Try again sends, phone layout, voice with a fake microphone and speaker, no runtime errors | `npm run ui:smoke` | No |
 
 CI (`.github/workflows/ci.yml`) runs typecheck, lint, `npm test`, build, `mcp:smoke` and `ui:smoke` on
 every push and PR, against its own throwaway Postgres. It never touches the production database and
@@ -342,6 +349,7 @@ Chrome versions. Re-introducing that bug makes the smoke test fail.
   no tool can change the address, and nothing is ordered without a confirmation id and a user's yes.
 - Live tracking connections last about 50s each (serverless limit) and reconnect automatically.
 - Order status is simulated from timestamps (`ORDER_SIM_SPEED`), not from a real kitchen.
+- There is no limit on wrong login attempts, and an MCP token can't be cancelled before its 60 days end.
 
 ## AI usage log
 
@@ -349,6 +357,7 @@ AI tools are allowed in this round; this log records where they helped and how t
 
 | Date | Tool | What it helped with | How I checked it |
 |---|---|---|---|
+| 23 Dec | Claude | The two shared test logins, a header without "Log in" once you are logged in, and a cleanup: comments in the wrong place, a wrong label in the architecture drawing, one unused package | Logged in with both on a local production build. The browser test now checks both logins and the header on every push |
 | 23 Dec | Claude | Budget rules, after my review found that "No change to budget", "Remove the time limit" and "No peanuts budget 300" all removed the saved budget. A removal must now be a whole request about money | Wrote my examples as tests first and saw them fail. Then checked the new rules on about 450 sentences, and joined harmless phrases in 464,000 ways: none wrongly raised or removed a budget |
 | 23 Dec | Claude | Fix for eval failure #34 (a ₹184 alternative after "a dessert under 150"), strengthened after my review: the first version only covered Genie | Tests through a real MCP client (alternative, swap, clear_cart, raise without permission) and a turn-by-turn budget conversation. Checking the data showed that nothing in Hyderabad costs ₹150 or less, so the right answer there is "nothing fits", not an order |
 | 21 Dec | Claude | Weather-aware suggestions and Hinglish search words | Unit tests with a fake weather API (rain, heat, cold, cache, timeout and errors) and database search tests for "kuch teekha chahiye" and "kuch meetha". The container could not reach the weather API, so the real call is checked on the live site at `/api/weather` |

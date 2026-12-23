@@ -1,16 +1,18 @@
 /**
  * Applies migrations, then loads the official dataset (data/*.json) with the
- * original ids. Safe to run again: rows are upserted, never duplicated.
+ * original ids, and creates the two shared test logins from the README.
+ * Safe to run again: rows are upserted, never duplicated.
  *
  *   npm run db:setup
  */
 import "dotenv/config";
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { closeDb, getDb } from "../src/db/client";
-import { dishes, restaurants } from "../src/db/schema";
+import { closeDb, getDb, type DB } from "../src/db/client";
+import { dishes, restaurants, users } from "../src/db/schema";
+import { signUp, signupSchema, updateProfile } from "../src/lib/services/users";
 
 type RawRestaurant = {
   id: string; name: string; city: string; cuisine: string; description: string;
@@ -23,6 +25,32 @@ type RawDish = {
 
 const dataDir = path.join(__dirname, "..", "data");
 const load = <T>(file: string): T => JSON.parse(readFileSync(path.join(dataDir, file), "utf8")) as T;
+
+/** Shared by everyone who tries the app, and listed in the README. The password is public on purpose. */
+export const TEST_LOGINS = [
+  {
+    name: "Asha",
+    email: "veg@twiggy.test",
+    password: "twiggy-test-2026",
+    profile: { city: "Bengaluru", diet: "veg", allergens: ["peanut"], budget: 500 },
+  },
+  {
+    name: "Kabir",
+    email: "nonveg@twiggy.test",
+    password: "twiggy-test-2026",
+    profile: { city: "Hyderabad", diet: "nonveg", allergens: ["egg"] },
+  },
+];
+
+/** Creates the test logins. If someone changed a profile, it goes back to the one above. */
+async function seedTestLogins(db: DB): Promise<void> {
+  for (const login of TEST_LOGINS) {
+    const input = signupSchema.parse(login);
+    const [existing] = await db.select({ id: users.id }).from(users).where(eq(users.email, input.email));
+    if (existing) await updateProfile(db, existing.id, input.profile);
+    else await signUp(db, input);
+  }
+}
 
 export async function seed(): Promise<void> {
   const db = getDb();
@@ -78,6 +106,9 @@ export async function seed(): Promise<void> {
         },
       });
   }
+
+  // A pull request's preview build may share the live database, so it leaves the logins alone.
+  if (process.env.VERCEL_ENV !== "preview") await seedTestLogins(db);
 
   const [{ r }] = (await db.execute(sql`select count(*)::int as r from restaurants`)).rows as { r: number }[];
   const [{ d }] = (await db.execute(sql`select count(*)::int as d from dishes`)).rows as { d: number }[];
