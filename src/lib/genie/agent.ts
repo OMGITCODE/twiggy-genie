@@ -219,7 +219,7 @@ export function systemPrompt(
   p: { name: string; city: string; diet: string; allergens: string[]; defaultBudget: number | null },
   now = new Date(),
   weather: WeatherHint | null = null,
-  limits: { max_item_price?: number | null; diet?: string; blocked_allergens?: string[]; max_total: number | null; max_eta_minutes: number | null } = { max_total: null, max_eta_minutes: null },
+  limits: { max_item_price?: number | null; diet?: string; blocked_allergens?: readonly string[]; max_total: number | null; max_eta_minutes: number | null } = { max_total: null, max_eta_minutes: null },
 ) {
   const ist = now.toLocaleString("en-IN", { timeZone: "Asia/Kolkata", weekday: "long", hour: "numeric", minute: "2-digit" });
   const meal = mealTime(now);

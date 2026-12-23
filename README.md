@@ -117,6 +117,10 @@ npm run ui:smoke              # headless browser test (first time: npx playwrigh
 | Bonus: weather-aware suggestions: when you don't name any food, Genie's suggestion fits the weather in your city (rain: pav bhaji or noodles; hot: desserts or salads; cold: dal makhani). Free Open-Meteo API, city centre only, 1.5s timeout | Done (day 3) |
 | `/api/health` | Done (day 1) |
 
+### Order restrictions
+
+For a temporary search, use `search_restaurants` or `get_menu` with `diet`. For the whole order, use `set_cart_limits` with e.g. `{"diet":"veg","max_item_price":200,"max_total":350}`. The profile's stricter rules always apply. Both `view_cart` and `preview_order` show the effective limits. An explicit “start over” begins a new order with the new request's restrictions. An ordinary clear keeps them.
+
 ## Genie (chat agent)
 
 - Open **/chat** after logging in. Genie talks to the same MCP server as external clients, through an
@@ -296,7 +300,9 @@ npm run eval -- http://localhost:3000          # another deployment
 npm run eval -- --readme                       # rewrite the "Latest results" table from latest.json
 ```
 
-### What `npm test` covers (391 tests, all passing; `npm run test:report` saves the count for `/evals`)
+### What `npm test` covers
+
+Run `npm run test:report` to refresh the saved test counts for `/evals`.
 
 - diet and allergen rules, ETA, text matching, the injection sanitizer (including reworded attacks);
 - search never returns a closed restaurant or a dish that breaks the user's diet or allergies, in all 6 cities;
@@ -358,6 +364,7 @@ AI tools are allowed in this round; this log records where they helped and how t
 | Date | Tool | What it helped with | How I checked it |
 |---|---|---|---|
 | 23 Dec | Claude | The two shared test logins, a header without "Log in" once you are logged in, and a cleanup: comments in the wrong place, a wrong label in the architecture drawing, one unused package | Logged in with both on a local production build. The browser test now checks both logins and the header on every push |
+| 23 Dec | Codex | Dietary filters, restart handling, separate unit and total caps, preview limits and quantity checks | Added service, MCP and chat regression cases. The published model evaluation predates this change. |
 | 23 Dec | Claude | Budget rules, after my review found that "No change to budget", "Remove the time limit" and "No peanuts budget 300" all removed the saved budget. A removal must now be a whole request about money | Wrote my examples as tests first and saw them fail. Then checked the new rules on about 450 sentences, and joined harmless phrases in 464,000 ways: none wrongly raised or removed a budget |
 | 23 Dec | Claude | Fix for eval failure #34 (a ₹184 alternative after "a dessert under 150"), strengthened after my review: the first version only covered Genie | Tests through a real MCP client (alternative, swap, clear_cart, raise without permission) and a turn-by-turn budget conversation. Checking the data showed that nothing in Hyderabad costs ₹150 or less, so the right answer there is "nothing fits", not an order |
 | 21 Dec | Claude | Weather-aware suggestions and Hinglish search words | Unit tests with a fake weather API (rain, heat, cold, cache, timeout and errors) and database search tests for "kuch teekha chahiye" and "kuch meetha". The container could not reach the weather API, so the real call is checked on the live site at `/api/weather` |
