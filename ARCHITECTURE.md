@@ -74,8 +74,9 @@ used by search, menu, cart, preview and place order.
 | Restriction | Policy |
 |---|---|
 | Profile allergens | Cannot be removed through MCP (only on the website) |
-| Profile diet | Intersect with the order diet and any temporary search or menu filter. Jain is the strictest option, followed by vegetarian, eggetarian and nonveg. The saved profile stays unchanged. |
-| Per-dish price | A cart's `max_item_price` applies to each unit. The separate `max_total` applies to the entire cart. Both appear in the typed preview. |
+| Profile diet | Always applies. The strictest of the profile, the order diet and a search or menu filter wins (Jain, then vegetarian, eggetarian, nonveg). The saved profile stays unchanged. |
+| Diet for this order ("only veg today") | Saved as `order_diet` only when the words are about the whole order. "A veg biryani and a chicken biryani" or "is this Jain?" saves nothing. It is relaxed only when the user's own words ask for something else ("add a chicken dish too"), and never below the profile |
+| Price per dish ("₹200 each") | Saved as `max_item_price`, apart from `max_total` for the whole cart. "2 each" is a quantity. Raised or removed like a cap: only with the user's own words ("make it 250 each") |
 | Extra allergens ("no peanuts today") | Added to the profile's list for this cart |
 | Profile default budget | Soft: a warning in the preview, one confirmation covers it |
 | Explicit spending cap ("under ₹300") | Hard: additions that break it are refused, cart kept as it was |
@@ -87,7 +88,8 @@ used by search, menu, cart, preview and place order.
 | "Suggest something else", "anything is fine", a yes to an alternative | Not a request to spend more: the cap stays |
 | Total above ₹2,000 | A second, separate confirmation (challenge) |
 | Order placed | Temporary limits reset |
-| `clear_cart` | Limits stay, or clearing would be a way around them. An explicit restart clears old items and applies the new message's restrictions under a cart lock. Genie performs this before the model runs, so another clear in that turn preserves the limits. |
+| `clear_cart` | Limits stay, or clearing would be a way around them. An explicit restart ("start over", "can we start over?") clears old items and applies the new message's restrictions under a cart lock. Genie performs this before the model runs, so another clear in that turn preserves the limits. |
+| A question ("will it arrive in 20 minutes?", "why is the total 450?") or a denial ("I'm not allergic to peanuts") | Saves nothing. A limit saved by mistake refuses food the user asked for; a limit that is missed can still be saved by the model |
 
 ### ETA
 

@@ -16,7 +16,7 @@ import { dynamicTool, isStepCount, jsonSchema, streamText, wrapLanguageModel, ty
 import { and, eq } from "drizzle-orm";
 import type { DB } from "@/db/client";
 import { orderConfirmations } from "@/db/schema";
-import { budgetFromText } from "@/lib/domain/limits";
+import { budgetFromText, itemCapFromText } from "@/lib/domain/limits";
 import { applyStatedBudget, tightenCartLimits } from "@/lib/services/cart";
 import { CHALLENGE_TTL_MS } from "@/lib/services/checkout";
 import { getProfile } from "@/lib/services/users";
@@ -248,7 +248,7 @@ How to decide: ask or act
 
 How to order
 1. Pass the user's stated limits to the tools: "under 300" -> max_price/max_total 300, "in 30 minutes" -> max_eta_minutes 30, "no peanuts" -> extra_allergens ["peanut"], "spicy" -> min_spice 3. A total cap like "under 300" applies to the whole order. Hinglish works the same way: "250 ke andar" = under 250, "meetha" = dessert, "teekha" = spicy (min_spice 3), "halka" = light, "jaldi" = fast.
-   "Each" means max_item_price, not max_total. Save the two separately when both are stated. Pass the requested diet to the search. For an order-wide restriction call set_cart_limits. Explicit restarts already emptied the old cart and saved the new restrictions.
+   "Each" means max_item_price, not max_total. Save the two separately when both are stated. Pass the requested diet to the search. For an order-wide restriction call set_cart_limits. If the user starts over, the server has already emptied the cart and dropped the old limits; the diet, allergies and limits listed above are what is saved now. If they said another one that is not listed there, save it with set_cart_limits.
    One search is usually enough, and near_misses and blocked_matches already explain what is missing. Never repeat a search with small wording changes; after ${MAX_SEARCHES} searches you must answer with what you have.
 2. Pick dishes only by dish_id from tool results. Prefer the best rated dish that fits; mention price and ETA.
 3. Add to cart, then ALWAYS call preview_order and show its message_for_user (items, total, address, ETA, warnings). Then stop and wait.
@@ -311,7 +311,7 @@ export function searchCaps(args: Record<string, unknown>, userText: string): { m
   // "a 150 dish and a 200 dish": several numbers, so none of them is clearly THE budget.
   const amounts = [...numbers].filter((n) => n >= 50);
   const stated = (v: unknown) => (typeof v === "number" && Number.isInteger(v) && v > 0 && numbers.has(v) ? v : undefined);
-  const perDish = /\b(each|apiece|per)\b/i.test(userText);
+  const perDish = /\b(each|apiece|per)\b/i.test(userText) || itemCapFromText(userText) != null;
   return { max_total: perDish || amounts.length > 1 || (said && said.kind !== "cap") ? undefined : stated(args.max_price), max_eta_minutes: stated(args.max_eta_minutes) };
 }
 

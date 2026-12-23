@@ -121,6 +121,8 @@ npm run ui:smoke              # headless browser test (first time: npx playwrigh
 
 For a temporary search, use `search_restaurants` or `get_menu` with `diet`. For the whole order, use `set_cart_limits` with e.g. `{"diet":"veg","max_item_price":200,"max_total":350}`. The profile's stricter rules always apply. Both `view_cart` and `preview_order` show the effective limits. An explicit “start over” begins a new order with the new request's restrictions. An ordinary clear keeps them.
 
+In the chat, Genie's code saves clear wording itself: “only veg today”, “₹200 each, total 500”, “allergic to peanuts and eggs”. Dish names (“a veg biryani and a chicken biryani”), quantities (“2 each”) and questions (“will it arrive in 20 minutes?”) save nothing. A saved limit gets looser only when the user's own words ask for it (“make it 250 each”).
+
 ## Genie (chat agent)
 
 - Open **/chat** after logging in. Genie talks to the same MCP server as external clients, through an
@@ -363,6 +365,7 @@ AI tools are allowed in this round; this log records where they helped and how t
 
 | Date | Tool | What it helped with | How I checked it |
 |---|---|---|---|
+| 23 Dec | Claude | Review of the two Codex changes below. Both fixed real bugs, but some sentences were read wrongly: “a veg biryani and a chicken biryani” refused the chicken, “2 each” became a ₹2 limit, “I want to start over” stopped working. The header on `/evals` always showed “Log in” | Ran the same requests on the code before and after the changes, wrote a failing test for each wrong one, then read what about 120 everyday sentences save ([`tests/order-limits.test.ts`](tests/order-limits.test.ts)) |
 | 23 Dec | Codex | Signup and login error handling, session-aware navigation and profile recovery | Chromium exercised both mobile signup links, simulated a failed request and HTML 500, retried signup, loaded the profile after a failed fetch, refreshed, logged out and logged in again. |
 | 23 Dec | Claude | The two shared test logins, a header without "Log in" once you are logged in, and a cleanup: comments in the wrong place, a wrong label in the architecture drawing, one unused package | Logged in with both on a local production build. The browser test now checks both logins and the header on every push |
 | 23 Dec | Codex | Dietary filters, restart handling, separate unit and total caps, preview limits and quantity checks | Added service, MCP and chat regression cases. The published model evaluation predates this change. |

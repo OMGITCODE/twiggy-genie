@@ -287,7 +287,7 @@ export function buildMcpServer(db: DB, userId: string): McpServer {
         "Extra allergies can only be added. Limits reset after an order is placed.",
       inputSchema: {
         diet: dietFilter,
-        max_item_price: inlineLimits.max_item_price,
+        max_item_price: z.number().int().positive().nullable().optional().describe("Price limit per dish in rupees, or null to remove it"),
         max_total: z.number().int().positive().nullable().optional().describe("Spending cap in rupees, or null to remove it"),
         max_eta_minutes: z.number().int().positive().nullable().optional().describe("Delivery-time limit, or null to remove it"),
         extra_allergens: z.array(z.string()).optional(),
