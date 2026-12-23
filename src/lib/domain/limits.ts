@@ -127,7 +127,7 @@ export function asksToRelaxEta(userRequest: string | undefined, next: number | n
   const asks =
     next === null
       ? new RegExp(String.raw`${DROP_TIME.source}|\bno (?:rush|hurry)\b|\btake your time\b`)
-      : new RegExp(String.raw`\b${next} ?(?:min|mins|minutes?)\b|\b(?:${TIME_LIMIT})\b[^\d]*\b${next}\b`);
+      : new RegExp(String.raw`\b${next} ?(?:min|mins|minutes?)\b|\b(?:${TIME_LIMIT})\b[^\d]*(?:\bfrom \d+ to )?\b${next}\b`);
   return partsOf(t).some((p) => !NOT_ASKING.test(p) && asks.test(p));
 }
 
@@ -135,5 +135,6 @@ export function asksToRelaxEta(userRequest: string | undefined, next: number | n
 export function asksToStartOver(userRequest: string | undefined): boolean {
   const t = clean(userRequest ?? "");
   const starts = /\b(start (over|again|afresh|fresh)|(new|fresh) order|naya order|phir se shuru)\b/;
-  return !NEGATED.test(t) && partsOf(t).some((p) => starts.test(p) && !/\bno\b/.test(p));
+  if (HYPOTHETICAL.test(t) || NEGATED.test(t)) return false;
+  return partsOf(t).some((p) => starts.test(p) && !NOT_ASKING.test(p) && !/\bno (?:new|fresh|naya)\b/.test(p));
 }

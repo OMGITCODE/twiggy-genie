@@ -306,19 +306,19 @@ describe("one message, ₹400 saved before it", () => {
     const keeps = ["Remove my budget", "No change to the time limit", "Don't remove the time limit", "Remove the limit", "No peanuts time limit 30", "Budget doesn't matter"];
     for (const t of removes) expect(asksToRelaxEta(t, null), t).toBe(true);
     for (const t of keeps) expect(asksToRelaxEta(t, null), t).toBe(false);
+    expect(asksToRelaxEta("Increase the time limit to 60", 60)).toBe(true);
 
     const { userId, call } = await userWith400();
     const change = (max_eta_minutes: number | null, user_request: string) => call("set_cart_limits", { max_eta_minutes, user_request });
     expect((await change(60, "Increase my budget to 600")).code).toBe("LIMIT_RAISE_NOT_ALLOWED");
-    expect((await change(60, "Increase the time limit to 60")).code).toBe("OK");
+    expect((await change(60, "Increase the time limit from 45 to 60")).code).toBe("OK");
     expect(await saved(userId)).toMatchObject({ maxEtaMinutes: 60, maxTotal: 400, extraAllergens: ["gluten"] });
     expect((await change(null, "Remove the time limit")).code).toBe("OK");
     expect(await saved(userId)).toMatchObject({ maxEtaMinutes: null, maxTotal: 400, extraAllergens: ["gluten"] });
   });
 
   it("\"no new order\" is not a request to start over, which would drop the limits too", () => {
-    expect(asksToStartOver("no new order, just add a dosa")).toBe(false);
-    expect(asksToStartOver("no need to start over")).toBe(false);
-    expect(asksToStartOver("No, start over")).toBe(true);
+    for (const t of ["no new order, just add a dosa", "no need to start over", "what happens if I start over?"]) expect(asksToStartOver(t), t).toBe(false);
+    for (const t of ["No, start over", "new order no onions"]) expect(asksToStartOver(t), t).toBe(true);
   });
 });
