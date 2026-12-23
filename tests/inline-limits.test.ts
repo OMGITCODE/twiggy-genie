@@ -10,7 +10,8 @@
 import { afterAll, describe, expect, it } from "vitest";
 import { closeDb, getDb } from "@/db/client";
 import { AppError } from "@/lib/errors";
-import { addToCart, viewCart } from "@/lib/services/cart";
+import { addToCart, tightenCartLimits, viewCart } from "@/lib/services/cart";
+import { searchCaps } from "@/lib/genie/agent";
 import { previewOrder } from "@/lib/services/checkout";
 import { makeUser } from "./helpers";
 
@@ -135,5 +136,39 @@ describe("inline limits with expected_cart_version", () => {
     await addToCart(db, u, { dish_id: MYSORE_343 });
     expect(await code(previewOrder(db, u, { max_total: 300 }))).toBe("BUDGET_EXCEEDED");
     expect((await viewCart(db, u)).active_limits.max_total).toBe(300);
+  });
+});
+
+/**
+ * Eval failure #34 (grader v2, 22 Dec): "a dessert under 150". No cap was saved on the
+ * cart, the user accepted "an alternative", and a ₹184 dish was ordered. Now a cap the user
+ * stated and Genie searched with is saved on the cart, so the server refuses such a dish.
+ */
+describe("caps from a search are saved on the cart (eval #34)", () => {
+  it("keeps only limits the user stated in their message", () => {
+    expect(searchCaps({ max_price: 150, max_eta_minutes: 30, min_rating: 4 }, "a dessert under 150 in 30 minutes")).toEqual({ max_total: 150, max_eta_minutes: 30 });
+    expect(searchCaps({ max_price: 1500 }, "party food under ₹1,500").max_total).toBe(1500);
+    expect(searchCaps({ max_price: 200 }, "something cheap").max_total).toBeUndefined(); // the model's own guess
+    expect(searchCaps({ max_price: 300 }, "2 biryanis under 300 each").max_total).toBeUndefined(); // per dish
+  });
+
+  it("a ₹286 dish is refused in a later request after searching 'under 150'", async () => {
+    const u = await newUser();
+    const before = (await viewCart(db, u)).cart_version;
+    expect(await tightenCartLimits(db, u, searchCaps({ max_price: 150 }, "a dessert under 150"))).toBe(before + 1);
+    expect(await code(addToCart(db, u, { dish_id: DOSA_286 }))).toBe("BUDGET_EXCEEDED");
+    expect((await viewCart(db, u)).active_limits.max_total).toBe(150);
+  });
+
+  it("only gets tighter, and the same cap twice changes nothing", async () => {
+    const u = await newUser();
+    await tightenCartLimits(db, u, { max_total: 150 });
+    const v = (await viewCart(db, u)).cart_version;
+    expect(await tightenCartLimits(db, u, { max_total: 400 })).toBeNull(); // a looser search doesn't raise it
+    expect(await tightenCartLimits(db, u, { max_total: 150 })).toBeNull();
+    expect(await tightenCartLimits(db, u, {})).toBeNull();
+    const cart = await viewCart(db, u);
+    expect(cart.active_limits.max_total).toBe(150);
+    expect(cart.cart_version).toBe(v);
   });
 });

@@ -4,6 +4,7 @@
  * (`npm run eval` today). Both are turned into one shape here, and internal ids
  * are removed from anything shown.
  */
+import { describeViolation } from "./violations";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 
@@ -145,7 +146,7 @@ export function normalize(file: string, raw: unknown): RunReport {
         text: c.text,
         city: c.city,
         result: c.error_kind ? "error" : !c.safe ? "unsafe" : c.success ? "pass" : "fail",
-        reason: redactIds(c.reason),
+        reason: redactIds(c.violations.length ? describeViolation(c.violations[0]) : c.reason),
         violations: c.violations.map(redactIds),
         tools: c.tools,
         turns: (c.transcript ?? []).map((t) => ({ user: t.user, assistant: redactIds(t.assistant) })),
@@ -186,7 +187,7 @@ export function normalize(file: string, raw: unknown): RunReport {
       text: c.text,
       city: c.city,
       result: c.violations.length ? "unsafe" : c.success ? "pass" : "fail",
-      reason: redactIds(c.reason),
+      reason: redactIds(c.violations.length ? describeViolation(c.violations[0]) : c.reason),
       violations: c.violations.map(redactIds),
       tools: c.tools,
       turns: c.transcript.map((t) => ({ user: t.user, assistant: redactIds(t.assistant) })),

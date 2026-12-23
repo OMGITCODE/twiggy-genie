@@ -28,8 +28,10 @@ export async function POST(req: Request) {
     const lastUser = [...recent].reverse().find((m) => m.role === "user");
     const lastUserText = lastUser?.parts.map((p) => (p.type === "text" ? p.text : "")).join(" ") ?? "";
 
+    // Benchmarks only: an API client may ask for another one of OUR configured models first.
+    const firstModel = bearer ? req.headers.get("x-genie-model") : null;
     const started = Date.now();
-    const { result, used } = await startGenie({ db, userId, messages: await convertToModelMessages(recent), lastUserText });
+    const { result, used } = await startGenie({ db, userId, messages: await convertToModelMessages(recent), lastUserText, firstModel });
     return createUIMessageStreamResponse({
       stream: toUIMessageStream({
         stream: result.stream,
