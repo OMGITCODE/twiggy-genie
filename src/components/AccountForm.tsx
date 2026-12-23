@@ -31,7 +31,7 @@ export function AccountForm({ signup }: { signup: boolean }) {
     } catch (err) {
       const uncertain = signup && err instanceof AccountError && (!err.status || err.status >= 500);
       setError(accountMessage(err) + (uncertain ? " Your account may already exist. Try logging in before signing up again." : ""));
-    } finally {
+      // Only after a failure. After a success the profile page is loading, and a second tap would say "already exists".
       submitting.current = false;
       setBusy(false);
     }

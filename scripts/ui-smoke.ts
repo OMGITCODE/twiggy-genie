@@ -134,8 +134,14 @@ async function signUpAndLogIn(page: Page) {
   await page.getByPlaceholder("Password").fill(password);
   await page.getByRole("button", { name: /log in/i }).click();
   await page.waitForURL("**/profile", { timeout: 15_000 });
-  if (await page.getByRole("link", { name: "Sign up" }).count()) throw new Error("UI smoke failed: the header still offers Sign up after logging in");
-  console.log("ok  log out -> log in");
+  for (const path of ["/profile", "/", "/evals"]) {
+    await page.goto(`${BASE}${path}`);
+    const header = page.getByRole("navigation");
+    await header.getByRole("button", { name: "Log out" }).waitFor();
+    if (!(await header.getByRole("link", { name: "Genie", exact: true }).count())) throw new Error(`UI smoke failed: no link to Genie on ${path} after logging in`);
+    if (await page.getByRole("link", { name: "Sign up" }).count()) throw new Error(`UI smoke failed: ${path} still offers Sign up after logging in`);
+  }
+  console.log("ok  log out -> log in, and the header knows it on every page");
 }
 
 async function main() {

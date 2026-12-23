@@ -10,12 +10,13 @@ export const metadata: Metadata = {
 };
 
 export default async function RootLayout({ children }: LayoutProps<"/">) {
-  const signedIn = Boolean(await currentUserId());
+  // If the database is down, show the logged-out header instead of failing every page.
+  const signedIn = Boolean(await currentUserId().catch(() => null));
   return (
     <html lang="en" className="h-full antialiased">
       <body className="min-h-full flex flex-col bg-orange-50/40 text-neutral-900">
         <header className="border-b bg-white">
-          <nav className="mx-auto flex max-w-5xl flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3 text-sm">
+          <nav className="mx-auto flex max-w-5xl flex-wrap items-center gap-x-3 gap-y-2 px-3 py-3 text-sm sm:gap-x-4 sm:px-4">
             <Link href="/" className="text-lg font-bold text-orange-600">Twiggy Genie</Link>
             <span className="flex-1" />
             {signedIn && <Link href="/chat" className="hover:underline">Genie</Link>}
