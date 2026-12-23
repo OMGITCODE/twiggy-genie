@@ -20,6 +20,7 @@ import { budgetFromText } from "@/lib/domain/limits";
 import { applyStatedBudget, tightenCartLimits } from "@/lib/services/cart";
 import { CHALLENGE_TTL_MS } from "@/lib/services/checkout";
 import { getProfile } from "@/lib/services/users";
+import { fetchCityWeather, weatherSuggestion, type WeatherHint } from "@/lib/domain/weather";
 import { buildMcpServer } from "@/mcp/server";
 import { isClearYes } from "./consent";
 import { availableModels, markFailed } from "./model-health";
@@ -159,9 +160,18 @@ export function mealTime(now = new Date()): { meal: string; ideas: string } {
   return { meal: "late-night", ideas: "quick comfort food from restaurants that are still open" };
 }
 
-export function systemPrompt(p: { name: string; city: string; diet: string; allergens: string[]; defaultBudget: number | null }, now = new Date(), limits: { max_total: number | null; max_eta_minutes: number | null } = { max_total: null, max_eta_minutes: null }) {
+export function systemPrompt(
+  p: { name: string; city: string; diet: string; allergens: string[]; defaultBudget: number | null },
+  now = new Date(),
+  weather: WeatherHint | null = null,
+  limits: { max_total: number | null; max_eta_minutes: number | null } = { max_total: null, max_eta_minutes: null },
+) {
   const ist = now.toLocaleString("en-IN", { timeZone: "Asia/Kolkata", weekday: "long", hour: "numeric", minute: "2-digit" });
   const meal = mealTime(now);
+  // Weather only changes the suggestion; it never overrides what the user asked for.
+  const suggestion = weather
+    ? `a ${meal.meal} suggestion that fits the weather (${weather.summary}: ${weather.ideas})`
+    : `a ${meal.meal} suggestion (${meal.ideas})`;
   const saved = [
     limits.max_total != null ? `total at most ₹${limits.max_total}` : "",
     limits.max_eta_minutes != null ? `delivery within ${limits.max_eta_minutes} minutes` : "",
@@ -175,13 +185,13 @@ The server already enforces the diet, the allergies and these limits on every to
 How to decide: ask or act
 - Act when the user named or clearly described food (a dish, cuisine or craving) and the details you need are clear. Search right away; don't ask about things the profile already answers.
 - Ask exactly ONE short question, and call no cart tools, when:
-  * there is no food or craving at all ("something nice", "order food"): ask what they're in the mood for, with a ${meal.meal} suggestion (${meal.ideas});
+  * there is no food or craving at all ("something nice", "order food"): ask what they're in the mood for, with ${suggestion};
   * the message refers to something that doesn't exist yet ("make it two" with an empty cart): ask what they'd like two of;
   * several items could be meant ("make it two" with 3 items in the cart): ask which one.
 - Never ask more than one question in a reply.
 
 How to order
-1. Pass the user's stated limits to the tools: "under 300" -> max_price/max_total 300, "in 30 minutes" -> max_eta_minutes 30, "no peanuts" -> extra_allergens ["peanut"], "spicy" -> min_spice 3. A total cap like "under 300" applies to the whole order.
+1. Pass the user's stated limits to the tools: "under 300" -> max_price/max_total 300, "in 30 minutes" -> max_eta_minutes 30, "no peanuts" -> extra_allergens ["peanut"], "spicy" -> min_spice 3. A total cap like "under 300" applies to the whole order. Hinglish works the same way: "250 ke andar" = under 250, "meetha" = dessert, "teekha" = spicy (min_spice 3), "halka" = light, "jaldi" = fast.
    One search is usually enough, and near_misses and blocked_matches already explain what is missing. Never repeat a search with small wording changes; after ${MAX_SEARCHES} searches you must answer with what you have.
 2. Pick dishes only by dish_id from tool results. Prefer the best rated dish that fits; mention price and ETA.
 3. Add to cart, then ALWAYS call preview_order and show its message_for_user (items, total, address, ETA, warnings). Then stop and wait.
@@ -251,7 +261,9 @@ export type GenieTurn = { db: DB; userId: string; messages: ModelMessage[]; last
 
 export async function startGenie({ db, userId, messages, lastUserText, firstModel }: GenieTurn) {
   const turnStart = new Date();
+  // The weather lookup gives up after 1.5 s and runs while the MCP client connects.
   const profile = await getProfile(db, userId);
+  const weatherPromise = fetchCityWeather(profile.city).then((w) => weatherSuggestion(w, profile.city));
   // Save a stated budget from the user's own words before the model runs.
   const limits = await applyStatedBudget(db, userId, lastUserText);
 
@@ -321,10 +333,11 @@ export async function startGenie({ db, userId, messages, lastUserText, firstMode
     });
   }
 
+  const weather = await weatherPromise;
   const used: ModelUse = { id: modelOrder(firstModel)[0], skipped: [] };
   const result = streamText({
     model: genieModel(used, firstModel),
-    instructions: systemPrompt(profile, new Date(), limits),
+    instructions: systemPrompt(profile, new Date(), weather, limits),
     messages,
     tools,
     stopWhen: isStepCount(MAX_STEPS),

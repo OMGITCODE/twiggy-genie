@@ -266,6 +266,15 @@ browser /chat --(useChat, streamed)--> /api/chat --> streamText (Gemini)
   Every past dish is checked again against today's profile, so a new allergy blocks a reorder.
 - **Time of day.** The prompt gets the meal slot in India time (breakfast, lunch, evening snack,
   dinner, late night), and Genie uses it only when the user gives no food at all.
+- **Weather.** `src/lib/domain/weather.ts` asks Open-Meteo for the current temperature, rain and
+  weather code at the city centre (not the user's address). It runs while the MCP client connects,
+  gives up after 1.5s, and caches each city for 30 minutes; any failure means no hint (tried again after 2 minutes). `GET /api/weather?city=Mumbai` shows the live reading and the hint. A pure function
+  turns it into a hint (rain, 33°C or more, 18°C or less, otherwise none) that only changes the
+  suggestion in the one clarifying question. Tools, limits and rules don't see the weather at all.
+- **Hinglish search.** `translateHinglish` in `src/lib/domain/text.ts` maps whole words to the
+  dataset's English ("meetha" -> dessert, "teekha" -> spicy, "murgh" -> chicken) and drops filler words
+  ("kuch", "chahiye", "ke andar"), so a Hinglish query reaches the same search as an English one.
+  "Teekha" becomes the same spice-3 filter as "spicy".
 
 ## 7. Order simulator
 

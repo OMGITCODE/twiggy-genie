@@ -6,7 +6,41 @@ const STOPWORDS = new Set([
   // Describing words are not names. "spicy" is turned into a spice filter by the search service.
   "spicy", "cheap", "light", "nice", "good", "tasty", "best", "quick", "fast", "veg", "vegetarian", "jain",
   "lunch", "dinner", "breakfast", "meal", "snack", "under", "below", "within", "minutes", "min",
+  // Hinglish filler words: "kuch spicy chahiye, 250 ke andar" is about spice and price, not dish names.
+  "kuch", "kuchh", "chahiye", "chaiye", "chahie", "ke", "ki", "ka", "ko", "andar", "tak", "mein", "aur", "wala", "wali",
+  "wale", "khana", "khaana", "dena", "dedo", "de", "do", "bhai", "yaar", "abhi", "jaldi", "sasta", "sasti", "accha",
+  "acha", "koi", "ek", "hai", "ho", "se", "mujhe", "humein", "hume", "bhejo", "mangao", "minute", "mins",
 ]);
+
+/**
+ * Hinglish food words -> the English words used in the dataset.
+ * "meetha" -> "dessert" (matches the Desserts cuisine), "teekha" -> "spicy" (a spice filter),
+ * "halka" -> "light" (a describing word, so it is dropped from the name search).
+ */
+const HINGLISH: Record<string, string> = {
+  meetha: "dessert", meethi: "dessert", mitha: "dessert", mithai: "dessert",
+  teekha: "spicy", teekhi: "spicy", tikha: "spicy", tikhi: "spicy", mirchi: "spicy", chatpata: "spicy",
+  halka: "light", halki: "light",
+  murgh: "chicken", murga: "chicken", murgi: "chicken",
+  anda: "egg", ande: "egg", anday: "egg",
+  chawal: "rice", chaawal: "rice",
+  machli: "fish", machhli: "fish",
+  jhinga: "prawn",
+  sabzi: "veg", sabji: "veg",
+};
+
+/** "Kuch teekha chahiye" -> "kuch spicy chahiye". Only whole words are replaced. */
+export function translateHinglish(text: string): string {
+  return normalize(text)
+    .split(" ")
+    .map((w) => HINGLISH[w] ?? w)
+    .join(" ");
+}
+
+/** Does the text ask for spicy food, in English or Hinglish? */
+export function wantsSpicy(text: string): boolean {
+  return /\bspicy\b/.test(translateHinglish(text));
+}
 
 export function normalize(s: string): string {
   return s.toLowerCase().replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
@@ -14,7 +48,7 @@ export function normalize(s: string): string {
 
 /** "Paneer Biryanis please" -> ["paneer", "biryani"] (simple plural handling). */
 export function queryTokens(query: string): string[] {
-  return normalize(query)
+  return translateHinglish(query)
     .split(" ")
     .filter((t) => t && !STOPWORDS.has(t))
     .map((t) => (t.length > 3 && t.endsWith("s") && !t.endsWith("ss") ? t.slice(0, -1) : t));
