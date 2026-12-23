@@ -16,7 +16,7 @@ import { dynamicTool, isStepCount, jsonSchema, streamText, wrapLanguageModel, ty
 import { and, eq } from "drizzle-orm";
 import type { DB } from "@/db/client";
 import { orderConfirmations } from "@/db/schema";
-import { budgetFromText, onlyAsksAboutMinutes, statedNumbers } from "@/lib/domain/limits";
+import { asksToStartOver, budgetFromText, onlyAsksAboutMinutes, statedNumbers } from "@/lib/domain/limits";
 import { applyStatedBudget, tightenCartLimits } from "@/lib/services/cart";
 import { CHALLENGE_TTL_MS } from "@/lib/services/checkout";
 import { getProfile } from "@/lib/services/users";
@@ -351,10 +351,10 @@ export async function startGenie({ db, userId, messages, lastUserText, firstMode
         // of a changed cart.
         if (t.name === "add_to_cart" || t.name === "reorder") args.request_id = `genie_${toolCallId}`;
         if (t.name === "reorder" && lastCartVersion != null) args.expected_cart_version ??= lastCartVersion;
-        // Only the user's real words can raise or reset a limit, whatever the model writes.
-        if (t.name === "set_cart_limits") args.user_request = lastUserText.slice(0, 500);
-        // Explicit restarts already ran before the model. A second clear only removes items.
-        if (t.name === "clear_cart") delete args.user_request;
+        // Only the user's real words count, whatever the model writes: they can raise a limit, and "don't start over" keeps the cart.
+        if (t.name === "set_cart_limits" || t.name === "clear_cart") args.user_request = lastUserText.slice(0, 500);
+        // An explicit restart already ran before the model. A second clear only removes items.
+        if (t.name === "clear_cart" && asksToStartOver(lastUserText.slice(0, 500))) delete args.user_request;
         // "Will it arrive in 20 minutes?" asks for a fact. The model may search with that number, but never saves it as a limit.
         if (t.name !== "search_restaurants" && typeof args.max_eta_minutes === "number" && onlyAsksAboutMinutes(lastUserText, args.max_eta_minutes)) {
           delete args.max_eta_minutes;

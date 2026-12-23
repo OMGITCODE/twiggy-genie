@@ -97,7 +97,7 @@ or "but", and calls each part a request, a question or a "no". Every rule below 
 | "Suggest something else", "anything is fine", a yes to an alternative | Not a request to spend more: the cap stays |
 | Total above ₹2,000 | A second, separate confirmation (challenge) |
 | Order placed | Temporary limits reset |
-| `clear_cart` | Limits stay, or clearing would be a way around them. An explicit restart ("start over", "can we start over?") clears old items and applies the new message's restrictions under a cart lock. Genie performs this before the model runs, so another clear in that turn preserves the limits. "Start over, don't add peanuts" does both. "Don't start over" keeps the cart. |
+| `clear_cart` | Limits stay, or clearing would be a way around them. An explicit restart ("start over", "can we start over?") clears old items and applies the new message's restrictions under a cart lock. Genie performs this before the model runs, so another clear in that turn preserves the limits. "Start over, don't add peanuts" does both. "Don't start over" keeps the cart, even if a model calls `clear_cart` anyway. |
 | A question ("will it arrive in 20 minutes?", "why is the total 450?") or a denial ("I'm not allergic to peanuts") | Saves nothing, even when the model searches with the number in the question. A limit saved by mistake refuses food the user asked for; a limit that is missed can still be saved by the model |
 
 ### ETA

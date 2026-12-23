@@ -319,7 +319,8 @@ counted.
 ```bash
 npm run eval                                   # all 50 cases against the live site
 npm run eval -- --only 1,5,101 --fresh         # some cases, ignoring the cache
-npm run eval -- http://localhost:3000          # another deployment
+npm run eval -- http://localhost:3000          # another deployment. A Vercel preview also needs the Gemini key
+                                               # (environment "Preview") and Vercel Authentication switched off
 npm run eval -- --readme                       # rewrite the "Latest results" table from latest.json
 ```
 

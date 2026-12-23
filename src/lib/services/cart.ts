@@ -11,7 +11,7 @@ import type { DB, Queryable, Tx } from "@/db/client";
 import { cartItems, cartRequests, carts, dishes, restaurants, type Diet, type Dish, type Restaurant } from "@/db/schema";
 import { asksForDiet, avoidedAllergens, checkDishForUser, dietNeeded, mergeAllergens, normalizeAllergens, orderDietFromText, requestedDiet, stricterDiet } from "@/lib/domain/diet";
 import { etaMinutes } from "@/lib/domain/eta";
-import { asksToRaiseBudget, asksToRaiseItemCap, asksToRelaxEta, asksToStartOver, budgetFromText, etaCapFromText, itemCapFromText } from "@/lib/domain/limits";
+import { asksToKeepCart, asksToRaiseBudget, asksToRaiseItemCap, asksToRelaxEta, asksToStartOver, budgetFromText, etaCapFromText, itemCapFromText } from "@/lib/domain/limits";
 import { AppError } from "@/lib/errors";
 import { loadUserContext, lowerOf, type UserContext } from "./context";
 
@@ -370,6 +370,7 @@ export async function replaceCartItem(
  * reset only when the user's own words ask to start over, or after an order.
  */
 export async function clearCart(db: DB, userId: string, userRequest?: string) {
+  if (asksToKeepCart(userRequest)) throw new AppError("VALIDATION_ERROR", "The user asked to keep the cart, so nothing was removed. Ask them first if they want to clear it.");
   return db.transaction(async (tx) => {
     const cart = await lockCart(tx, userId);
     if (asksToStartOver(userRequest)) {

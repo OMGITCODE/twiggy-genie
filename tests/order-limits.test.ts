@@ -372,7 +372,11 @@ describe("starting over", () => {
     await call("add_to_cart", { dish_id: vegDish(0, 200).id });
     const before = await saved();
     await says("Don't start over");
+    expect((await call("clear_cart", { user_request: "Don't start over" })).code).toBe("VALIDATION_ERROR"); // not even if a model asks for it
     expect(await saved()).toEqual(before);
     expect((await call("view_cart")).items).toHaveLength(1);
+
+    const cleared = await call("clear_cart", { user_request: "I don't like it, clear the cart please" });
+    expect(cleared).toMatchObject({ code: "OK", items: [], active_limits: { diet: "veg", max_total: 400 } }); // a normal clear still works, and keeps the limits
   });
 });

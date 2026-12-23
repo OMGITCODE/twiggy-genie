@@ -231,14 +231,16 @@ const STARTS_OVER = new RegExp(
   `^(?:(?:please|pls|lets|let me|ok|okay|yes|now|so|then|just|actually|hey|genie|(?:i )?want|id like|i would like|(?:can|could|may|shall) (?:we|i|you)|to|start|place|make|a|an|another) )*` +
     `(?:start (?:over|again|afresh|fresh)|(?:new|fresh) order|naya order|phir se shuru)\\b(?! (?:later|tomorrow))`,
 );
+/** "Don't start over", "don't clear my cart": the items stay, even if a model wants to remove them. */
+export const asksToKeepCart = (userRequest: string | undefined): boolean =>
+  partsOf(userRequest ?? "").some((c) => c.kind === "no" && /\b(?:clear|empty|reset|delete|lose|restart|start (?:over|again|afresh|fresh|(?:an? )?(?:new|another)))\b/.test(c.text));
+
 /**
  * "start over", "new order": the user drops the old request, its limits included. "Clear the
  * cart" alone does not. Genie empties the cart on these words, so the part of the message must
  * begin with the request: "where is my new order?" doesn't.
  */
 export function asksToStartOver(userRequest: string | undefined): boolean {
-  const parts = partsOf(userRequest ?? "");
   // "Start over, but don't clear my cart" is unclear, so nothing is cleared.
-  if (parts.some((c) => c.kind === "no" && /\b(?:clear|empty|reset|delete|lose|start|restart)\b/.test(c.text))) return false;
-  return parts.some((c) => isClearRequest(c) && STARTS_OVER.test(c.text));
+  return !asksToKeepCart(userRequest) && partsOf(userRequest ?? "").some((c) => isClearRequest(c) && STARTS_OVER.test(c.text));
 }

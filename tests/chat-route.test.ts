@@ -189,6 +189,19 @@ describe("a question is not a limit, even when the model uses its number", () =>
     expect((await viewCart(db, u)).active_limits.diet).toBe("veg");
   });
 
+  it("\"don't start over\" keeps the cart, even when the model clears it", async () => {
+    const u = await makeUser({ diet: "veg", city: "Bengaluru" });
+    await addToCart(db, u, { dish_id: dish.id, max_total: 400 });
+    const before = await viewCart(db, u);
+    gemini.replies = [calls("clear_cart", { user_request: "start over" }), says("Your cart is unchanged.")];
+    await chat(u, "Don't start over");
+    expect(await viewCart(db, u)).toEqual(before);
+
+    gemini.replies = [calls("clear_cart", {}), says("Your cart is empty.")];
+    await chat(u, "Clear the cart please");
+    expect(await viewCart(db, u)).toMatchObject({ items: [], active_limits: { max_total: 400 } });
+  });
+
   it("starting over with \"don't add peanuts\" reaches the model with an empty cart and the new allergy", async () => {
     const u = await makeUser({ diet: "veg", city: "Bengaluru" });
     await addToCart(db, u, { dish_id: dish.id, max_total: 400 });
