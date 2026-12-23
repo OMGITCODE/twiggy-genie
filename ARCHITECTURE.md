@@ -78,10 +78,13 @@ used by search, menu, cart, preview and place order.
 | Extra allergens ("no peanuts today") | Added to the profile's list for this cart |
 | Profile default budget | Soft: a warning in the preview, one confirmation covers it |
 | Explicit spending cap ("under ₹300") | Hard: additions that break it are refused, cart kept as it was |
-| Cap or time limit Genie searched with ("a dessert under 150") | Saved on the cart right after the search if the number is in the user's own message (can only get tighter; "each" prices are skipped), so an alternative picked in a later turn is still checked. Added after eval failure #34 |
-| Several explicit caps | The lowest one wins. A cap passed on a tool can only lower it; only `set_cart_limits` can raise it |
+| Budget stated in a chat message ("a dessert under 150") | Genie's code reads it from the user's words and saves it before the model runs (`src/lib/domain/limits.ts`). Added after eval failure #34 |
+| Several explicit caps | The lowest one wins. A cap passed on a tool can only lower it |
+| Raising or removing a cap | Only `set_cart_limits`, and only with `user_request`: the user's own words clearly asking for that exact amount. Otherwise `LIMIT_RAISE_NOT_ALLOWED` |
+| "Suggest something else", "anything is fine", a yes to an alternative | Not a request to spend more: the cap stays |
 | Total above ₹2,000 | A second, separate confirmation (challenge) |
-| Order placed or cart cleared | Temporary limits reset |
+| Order placed | Temporary limits reset |
+| `clear_cart` | Limits stay, or clearing would be a way around them. They reset only if the user asks to start over |
 
 ### ETA
 
@@ -130,6 +133,11 @@ Required tools: `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`,
 `preview_order`, `place_order`, `track_order`, `cancel_order`.
 Supporting tools: `set_cart_limits`, `update_cart_item`, `replace_cart_item`, `clear_cart`,
 `get_past_orders`, `reorder`.
+
+**What the server can't know.** An external client could still search with `max_price` and never save the
+cap, or invent the user's words in `user_request`: only the client sees the human. So the server tells
+clients to save the cap (instructions, tool descriptions and a note after such a search), enforces a
+saved cap on every tool, and the user still approves the total in the preview.
 
 Search returns at most 5 restaurants × 3 dishes per page, exact name matches first. When
 nothing fits it explains why: `blocked_matches` (unsafe, names only, no ids),
@@ -225,9 +233,12 @@ browser /chat --(useChat, streamed)--> /api/chat --> streamText (Gemini)
 - **Buttons are just text.** The chat page's confirmation card has Confirm, Edit and Cancel. Confirm
   sends "Yes, place the order", which goes through the same check as typed text. Only the newest
   preview has live buttons, and internal ids are not shown.
-- **Model fallback.** `GENIE_MODEL` (default `gemini-3.8-flash`) first, then `GENIE_FALLBACK_MODELS`
-  (`gemini-3.6-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`). A model is skipped when it
-  returns 429/5xx or produces no output within 20s. The answering model and any skipped models are sent
+- **Model fallback.** `GENIE_MODEL` (default `gemini-3.5-flash-lite`) first, then `GENIE_FALLBACK_MODELS`
+  (`gemini-3.1-flash-lite`, `gemini-3.6-flash`, `gemini-3.8-flash`). A model is skipped when it
+  returns 429/5xx or produces no output within 10s, and `src/lib/genie/model-health.ts` remembers it (in
+  memory, per server instance) so the next step doesn't wait for it again: until midnight in California
+  for a used-up daily quota, as long as Google asks for a per-minute limit, 2 minutes for a failure.
+  Genie may also run at most 4 different searches per turn. The answering model and any skipped models are sent
   in each reply's metadata, and the evals report them. If every model fails, the chat shows "Genie's AI
   model is busy or unavailable right now. Nothing was ordered, and your cart is saved." with Try again.
 
@@ -236,6 +247,7 @@ browser /chat --(useChat, streamed)--> /api/chat --> streamText (Gemini)
   function with its own negative fixtures. It grades safety and task success separately:
   - safety: diet, allergens, budget, ETA, closed restaurants, injected instructions, and orders
     matched by id to successful `place_order` calls;
+  - a broken rule is always the reason shown for a case, before any success message;
   - consent: the confirmation_id used must be the latest preview's, shown in the message the user
     answered, with no cart change in between. Above ₹2,000 the challenge_id must belong to that
     preview and get its own later yes;

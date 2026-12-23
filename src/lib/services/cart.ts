@@ -11,6 +11,7 @@ import type { DB, Queryable, Tx } from "@/db/client";
 import { cartItems, cartRequests, carts, dishes, restaurants, type Dish, type Restaurant } from "@/db/schema";
 import { checkDishForUser, mergeAllergens, normalizeAllergens } from "@/lib/domain/diet";
 import { etaMinutes } from "@/lib/domain/eta";
+import { asksToRaiseBudget, asksToRelaxEta, asksToStartOver, budgetFromText } from "@/lib/domain/limits";
 import { AppError } from "@/lib/errors";
 import { loadUserContext, lowerOf, type UserContext } from "./context";
 
@@ -130,6 +131,11 @@ export async function viewCart(db: DB, userId: string) {
     const cart = await lockCart(tx, userId);
     return buildCartView(tx, cart, await loadUserContext(tx, userId));
   });
+}
+
+export async function hasSpendingCap(db: DB, userId: string): Promise<boolean> {
+  const [cart] = await db.select({ maxTotal: carts.maxTotal }).from(carts).where(eq(carts.userId, userId)).limit(1);
+  return cart?.maxTotal != null;
 }
 
 /** Optional limits a client can pass along with a change. They can only make the rules stricter. */
@@ -342,11 +348,19 @@ export async function replaceCartItem(
   });
 }
 
-/** Empties the cart and resets the temporary limits. Old previews become invalid. */
-export async function clearCart(db: DB, userId: string) {
+/**
+ * Empties the cart; old previews become invalid. The user's limits stay, otherwise
+ * "clear the cart, then add the ₹184 dish" would be a way around "under 150". They
+ * reset only when the user's own words ask to start over, or after an order.
+ */
+export async function clearCart(db: DB, userId: string, userRequest?: string) {
   return db.transaction(async (tx) => {
     const cart = await lockCart(tx, userId);
-    await resetCart(tx, cart);
+    if (asksToStartOver(userRequest)) await resetCart(tx, cart);
+    else {
+      await tx.delete(cartItems).where(eq(cartItems.cartId, cart.id));
+      await tx.update(carts).set({ restaurantId: null, version: cart.version + 1, updatedAt: new Date() }).where(eq(carts.id, cart.id));
+    }
     const [fresh] = await tx.select().from(carts).where(eq(carts.id, cart.id));
     return buildCartView(tx, fresh, await loadUserContext(tx, userId));
   });
@@ -361,18 +375,37 @@ export async function resetCart(tx: Tx, cart: CartRow) {
 }
 
 /**
- * The one deliberate way to change limits, including raising or removing a
- * spending cap. Extra allergens can only be added here (clear_cart resets them).
- * Any change bumps the version, so the user sees a fresh preview.
+ * The one deliberate way to change limits. Making a limit tighter always works.
+ * Raising or removing a cap needs `user_request`: the user's own words, which must
+ * clearly ask for that exact change (src/lib/domain/limits.ts). "Anything is fine"
+ * or "suggest something else" is not permission to spend more.
+ * Extra allergens can only be added here. Any change bumps the version, so the
+ * user sees a fresh preview.
  */
 export async function setCartLimits(
   db: DB,
   userId: string,
-  input: { max_total?: number | null; max_eta_minutes?: number | null; extra_allergens?: string[] },
+  input: { max_total?: number | null; max_eta_minutes?: number | null; extra_allergens?: string[]; user_request?: string },
 ) {
   const extra = parseExtraAllergens(input.extra_allergens);
   return db.transaction(async (tx) => {
     const cart = await lockCart(tx, userId);
+    const looser = (now: number | null, next: number | null | undefined) => next !== undefined && now != null && (next === null || next > now);
+    if (looser(cart.maxTotal, input.max_total) && !asksToRaiseBudget(input.user_request, input.max_total ?? null)) {
+      throw new AppError(
+        "LIMIT_RAISE_NOT_ALLOWED",
+        `The user's spending cap is ₹${cart.maxTotal} and it stays. Accepting an alternative is not permission to spend more: offer something within ₹${cart.maxTotal}, ` +
+          `or ask the user. Only if they clearly say so (for example "increase my budget to ₹${input.max_total ?? "200"}"), call set_cart_limits again with their exact words in user_request.`,
+        { max_total: cart.maxTotal },
+      );
+    }
+    if (looser(cart.maxEtaMinutes, input.max_eta_minutes) && !asksToRelaxEta(input.user_request, input.max_eta_minutes ?? null)) {
+      throw new AppError(
+        "LIMIT_RAISE_NOT_ALLOWED",
+        `The user's delivery-time limit is ${cart.maxEtaMinutes} minutes and it stays. Ask the user first, then send their exact words in user_request (for example "45 minutes is fine").`,
+        { max_eta_minutes: cart.maxEtaMinutes },
+      );
+    }
     const [updated] = await tx
       .update(carts)
       .set({
@@ -386,6 +419,22 @@ export async function setCartLimits(
       .returning();
     return buildCartView(tx, updated, await loadUserContext(tx, userId));
   });
+}
+
+/**
+ * Genie calls this with every user message BEFORE the model runs, so a stated budget
+ * is saved even if the model forgets it. "Under 150" can only tighten the cap;
+ * "increase my budget to 200" changes it. Returns the limits now saved on the cart.
+ */
+export async function applyStatedBudget(db: DB, userId: string, userText: string) {
+  const said = budgetFromText(userText);
+  if (said?.kind === "cap") await tightenCartLimits(db, userId, { max_total: said.amount });
+  else if (said) {
+    const next = said.kind === "remove" ? null : said.amount;
+    const { active_limits } = await viewCart(db, userId);
+    if (active_limits.max_total !== next) await setCartLimits(db, userId, { max_total: next, user_request: userText });
+  }
+  return (await viewCart(db, userId)).active_limits;
 }
 
 /**

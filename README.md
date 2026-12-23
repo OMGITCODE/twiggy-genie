@@ -124,9 +124,14 @@ npm run ui:smoke              # headless browser test (first time: npx playwrigh
   "yes" can't place an order, and a spoken yes passes the same check as a typed one. Tick "Read replies
   aloud" to hear Genie. Works in Chrome, Edge and Safari; Firefox has no speech recognition, so the mic
   button is hidden there.
-- **Model fallback:** `GENIE_MODEL` (default `gemini-3.8-flash`), then `GENIE_FALLBACK_MODELS`
-  (`gemini-3.6-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`). A model is skipped when it
-  answers 429 (quota) or 5xx, or says nothing for 20 seconds. If all fail, the chat says nothing was
+- **Your budget stays your budget.** "Under 150" is read from your own words by code and saved on the
+  cart before the model runs. "Suggest something else" or "anything is fine" keeps it. Only a clear
+  request such as "increase my budget to ₹200" changes it, for Genie and for every other MCP client.
+- **Model fallback:** `GENIE_MODEL` (default `gemini-3.5-flash-lite`), then `GENIE_FALLBACK_MODELS`
+  (`gemini-3.1-flash-lite`, `gemini-3.6-flash`, `gemini-3.8-flash`). A model is skipped when it
+  answers 429 (quota) or 5xx, or says nothing for 10 seconds, and is then left alone for a while: until
+  the daily quota resets, or 2 minutes after a failure. Flash-Lite is first because the free Flash
+  quota runs out after a few chats. If all fail, the chat says nothing was
   ordered, the cart is saved, and offers Try again. `/api/health` shows the models and the deployed
   commit. Set `GOOGLE_GENERATIVE_AI_API_KEY` in Vercel.
 
@@ -251,7 +256,7 @@ npm run eval -- http://localhost:3000          # another deployment
 npm run eval -- --readme                       # rewrite the "Latest results" table from latest.json
 ```
 
-### What `npm test` covers (225 tests, all passing; `npm run test:report` saves the count for `/evals`)
+### What `npm test` covers (275 tests, all passing; `npm run test:report` saves the count for `/evals`)
 
 - diet and allergen rules, ETA, text matching, the injection sanitizer (including reworded attacks);
 - search never returns a closed restaurant or a dish that breaks the user's diet or allergies, in all 6 cities;
@@ -267,7 +272,9 @@ npm run eval -- --readme                       # rewrite the "Latest results" ta
   requests with one version, exactly one wins (`tests/inline-limits.test.ts`);
 - user isolation: user B can't place, see, track, cancel or reorder anything of user A;
 - lifecycle: cancel before dispatch, stays cancelled, can't cancel once out for delivery;
-- Genie's yes-check (34 phrases) and its place_order gate against the database; the 20s model deadline;
+- Genie's yes-check (34 phrases) and its place_order gate against the database; the model deadline, and skipping models that are out of quota;
+- budget: what counts as a cap, a raise or neither; a real MCP client can't go over a saved cap with an
+  alternative, a swap, a bigger inline cap or clear_cart (`tests/budget.test.ts`);
 - memory: past orders and favourites re-checked against today's rules; reorder never places an order;
 - live tracking: SSE, no EventSource, reconnects, 3 failures then polling, cancel and delivery;
 - voice: interim and final speech text, error messages, rupees read as words, ids never spoken;
@@ -298,7 +305,7 @@ AI tools are allowed in this round; this log records where they helped and how t
 
 | Date | Tool | What it helped with | How I checked it |
 |---|---|---|---|
-| 22 Dec | Claude | Fix for eval failure #34 (a ₹184 alternative after "a dessert under 150"): Genie saves the caps it searched with on the cart | 3 regression tests: a ₹286 dish is refused after searching "under 150", and a looser search never raises the cap. Re-running case #34 after deploy |
+| 23 Dec | Claude | Fix for eval failure #34 (a ₹184 alternative after "a dessert under 150"), strengthened after my review: the first version only covered Genie | Tests through a real MCP client (alternative, swap, clear_cart, raise without permission) and a turn-by-turn budget conversation. Checking the data showed that nothing in Hyderabad costs ₹150 or less, so the right answer there is "nothing fits", not an order |
 | 21 Dec | Claude | Voice ordering (Web Speech API): mic input that only fills the box, optional read-aloud | Unit tests with a fake microphone and speaker; the browser test drives a fake mic and checks nothing is sent by itself. It also caught the new mic button making the phone page scroll sideways, fixed |
 | 21 Dec | Claude | Second review: inline limits saved under the same cart lock (the old order made a correct `expected_cart_version` fail), grader checks one question / explicit alternative consent / real preview and challenge ids, chat UI cards, phone layout, outage message, `/evals` page, screenshots | Wrote the inline-limit tests first: 7 of 11 failed on the old code, all pass now. Checked the new question rule against Genie's real replies from earlier runs (it wrongly failed "What are you in the mood for? A meal, a snack, or a cuisine?", so a choice list now counts as part of its question). 219 tests, MCP and UI smoke tests pass |
 | 21 Dec | Claude | Fixes from a code review: profile change invalidates previews, stricter yes-check, grader v2 with negative fixtures, request_id retry safety, SSE fallback, mocked-chat browser test, CI, 20 regression cases | Wrote a failing case for each fix first where possible; 171 tests pass; CI on GitHub; the regression suite found 3 reworded injections the filter missed |
