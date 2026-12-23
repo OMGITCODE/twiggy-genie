@@ -32,7 +32,7 @@ function Stat({ label, value, note }: { label: string; value: string; note?: str
   return (
     <div className="rounded border bg-white p-3">
       <div className="text-xs text-neutral-500">{label}</div>
-      <div className="text-xl font-semibold">{value}</div>
+      <div className="break-words text-xl font-semibold">{value}</div>
       {note && <div className="text-xs text-neutral-500">{note}</div>}
     </div>
   );
