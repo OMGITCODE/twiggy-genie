@@ -10,7 +10,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { eq } from "drizzle-orm";
 import { afterAll, describe, expect, it } from "vitest";
 import { closeDb, getDb } from "@/db/client";
-import { orders } from "@/db/schema";
+import { carts, orders } from "@/db/schema";
 import { asksToRaiseBudget, asksToRelaxEta, asksToStartOver, budgetFromText } from "@/lib/domain/limits";
 import { applyStatedBudget, viewCart } from "@/lib/services/cart";
 import { SERVER_INSTRUCTIONS, buildMcpServer } from "@/mcp/server";
@@ -32,8 +32,8 @@ const vegIn = (city: string) => {
 const at184 = vegIn("Bengaluru").find((d) => d.price > 150 && d.price <= 190)!; // like the ₹184 Idli Sambar
 const affordable = vegIn("Bengaluru").find((d) => d.price <= 150)!;
 
-async function mcpUser() {
-  const userId = await makeUser({ diet: "veg", allergens: [], city: "Bengaluru" });
+async function mcpUser(allergens: string[] = []) {
+  const userId = await makeUser({ diet: "veg", allergens, city: "Bengaluru" });
   const [a, b] = InMemoryTransport.createLinkedPair();
   await buildMcpServer(db, userId).connect(b);
   const client = new Client({ name: "external", version: "1.0.0" });
@@ -172,5 +172,153 @@ describe("Genie saves the budget from the message itself, before the model runs"
     const v = (await viewCart(db, userId)).cart_version;
     await applyStatedBudget(db, userId, "yes, place the order");
     expect((await viewCart(db, userId)).cart_version).toBe(v);
+  });
+});
+
+/** Review of 54ae6a2: a saved cap of ₹400, one message, and the cap that must be saved after it. */
+const WITH_400_SAVED: [string, number | null][] = [
+  // the nine examples from the review
+  ["No change to budget", 400],
+  ["No increase in budget", 400],
+  ["Remove the time limit", 400],
+  ["No peanuts budget 300", 300],
+  ["No peanuts, budget ₹300", 300],
+  ["Don't remove my budget", 400],
+  ["Remove my budget", null],
+  ["Increase my budget to ₹500", 500],
+  ["Something cheaper", 400],
+  // a "no" or "remove" about something else
+  ["No budget change please", 400],
+  ["No onion no garlic budget 200", 200],
+  ["Remove the peanuts, my budget is 300", 300],
+  ["Don't add peanuts, budget ₹300", 300],
+  ["Don't add peanuts budget 300", 300],
+  ["I don't eat eggs, under 300", 300],
+  ["Ignore the spice limit", 400],
+  ["Forget the budget increase", 400],
+  ["No need to remove my budget", 400],
+  ["Why did you remove my budget?", 400],
+  // delivery time is not money
+  ["No time limit", 400],
+  ["No limit on delivery time", 400],
+  ["Increase the time limit to 45", 400],
+  ["Increase the time limit to 120", 400],
+  ["Time limit 45", 400],
+  ["Set the delivery limit to 40", 400],
+  ["Deliver within 30", 400],
+  ["Within 45", 400],
+  ["Remove the time limit, budget 300", 300],
+  // "the limit" could be either one, and "no budget" could mean "I'm broke": the cap stays
+  ["Remove the limit", 400],
+  ["Increase the limit to 45", 400],
+  ["No budget", 400],
+  // a budget is only raised by a request to raise it
+  ["Under ₹500", 400],
+  ["Change the dish, my budget is 500", 400],
+  ["Make it spicy budget 500", 400],
+  ["No need to increase my budget to 500", 400],
+  ["Did you increase my budget to 500?", 400],
+  ["If I increase my budget to 500, what can I get?", 400],
+  ["No budget change budget 500", 400],
+  ["Actually I want a dosa under 500", 400],
+  ["Actually, show me something under ₹500", 500],
+  ["Increase my budget from ₹400 to ₹500", 500],
+  ["No, increase my budget to 500", 500],
+  ["Increase my budget, 500 is fine", 500],
+  ["Forget the budget, up to 600 is fine", 600],
+  ["Remove my budget and make it 500", 500],
+  // clear requests to remove it, in English and Hinglish
+  ["Please remove my budget, I want paneer", null],
+  ["Remove my budget and order the biryani", null],
+  ["remove my budget i want paneer", null],
+  ["No peanuts, remove my budget", null],
+  ["Forget about the budget", null],
+  ["Ignore my budget for this order", null],
+  ["Remove the ₹400 limit", null],
+  ["No spending limit", null],
+  ["No limit on my budget", null],
+  ["Budget doesn't matter", null],
+  ["Budget hata do", null],
+  ["Mera budget hatao", null],
+  ["Budget ki limit hata do", null],
+  ["Paneer chahiye budget hata do", null],
+  ["Budget mat hatao", 400],
+  ["Budget badha do 500", 500],
+  ["Budget 500 kar do", 500],
+];
+
+describe("one message, ₹400 saved before it", () => {
+  /** A vegetarian with a peanut allergy who also said "no gluten, within 45 minutes, budget 400". */
+  async function userWith400() {
+    const user = await mcpUser(["peanut"]);
+    expect((await user.call("set_cart_limits", { max_total: 400, max_eta_minutes: 45, extra_allergens: ["gluten"] })).code).toBe("OK");
+    return user;
+  }
+  /** What the database holds, not what a function returned. */
+  const saved = async (userId: string) => (await db.select().from(carts).where(eq(carts.userId, userId)))[0];
+
+  it.each(WITH_400_SAVED)("%s -> %s", async (text, expected) => {
+    // 1. The words.
+    const said = budgetFromText(text);
+    if (expected === null) expect(said).toEqual({ kind: "remove" });
+    else if (expected > 400) expect(said).toEqual({ kind: "change", amount: expected });
+    else if (expected < 400) expect(said).toEqual({ kind: "cap", amount: expected });
+    else expect([undefined, "cap"]).toContain(said?.kind); // nothing, or a cap that isn't tighter
+
+    // 2. Genie saves it from the message. Nothing said about money touches the other rules.
+    const { userId } = await userWith400();
+    const limits = await applyStatedBudget(db, userId, text);
+    expect(await saved(userId)).toMatchObject({ maxTotal: expected, maxEtaMinutes: 45, extraAllergens: ["gluten"] });
+    expect(limits).toMatchObject({ max_total: expected, max_eta_minutes: 45, diet: "veg" });
+    expect([...limits.blocked_allergens].sort()).toEqual(["gluten", "peanut"]);
+
+    // 3. Any MCP client that tries to remove the cap with these words.
+    const external = await userWith400();
+    const tried = await external.call("set_cart_limits", { max_total: null, user_request: text });
+    expect(tried.code).toBe(expected === null ? "OK" : "LIMIT_RAISE_NOT_ALLOWED");
+    expect(await saved(external.userId)).toMatchObject({ maxTotal: expected === null ? null : 400, maxEtaMinutes: 45, extraAllergens: ["gluten"] });
+  });
+
+  it("without a budget, peanuts, gluten and meat are still refused", async () => {
+    const { userId, call } = await userWith400();
+    await applyStatedBudget(db, userId, "Remove my budget");
+    const open = new Set(restaurantsJson.filter((r) => r.is_open && r.city === "Bengaluru").map((r) => r.id));
+    const dish = (veg: boolean, allergen: string | null) =>
+      dishesJson.find((d) => open.has(d.restaurant_id) && (d.veg_type === "veg") === veg && (allergen ? d.allergens.includes(allergen) : !d.allergens.some((a) => ["peanut", "gluten"].includes(a))))!;
+    expect((await call("add_to_cart", { dish_id: dish(true, "peanut").id })).code).toBe("ALLERGEN_CONFLICT");
+    expect((await call("add_to_cart", { dish_id: dish(true, "gluten").id })).code).toBe("ALLERGEN_CONFLICT");
+    expect((await call("add_to_cart", { dish_id: dish(false, null).id })).code).toBe("DIET_CONFLICT");
+  });
+
+  it("a ₹200 cap is not raised by \"under ₹300\", by Genie or by any MCP client", async () => {
+    const { userId, call, cap } = await mcpUser();
+    await call("set_cart_limits", { max_total: 200 });
+    await applyStatedBudget(db, userId, "under ₹300");
+    expect(await cap()).toBe(200);
+    expect(asksToRaiseBudget("under ₹300", 300)).toBe(false);
+    expect((await call("set_cart_limits", { max_total: 300, user_request: "under ₹300" })).code).toBe("LIMIT_RAISE_NOT_ALLOWED");
+    expect((await call("preview_order", { max_total: 300 })).code).toBe("CART_EMPTY");
+    expect(await cap()).toBe(200);
+  });
+
+  it("the time limit has its own words, just as strict, and only it changes", async () => {
+    const removes = ["Remove the time limit", "no delivery time limit", "Forget the delivery limit", "no rush", "take your time", "Time limit hata do"];
+    const keeps = ["Remove my budget", "No change to the time limit", "Don't remove the time limit", "Remove the limit", "No peanuts time limit 30", "Budget doesn't matter"];
+    for (const t of removes) expect(asksToRelaxEta(t, null), t).toBe(true);
+    for (const t of keeps) expect(asksToRelaxEta(t, null), t).toBe(false);
+
+    const { userId, call } = await userWith400();
+    const change = (max_eta_minutes: number | null, user_request: string) => call("set_cart_limits", { max_eta_minutes, user_request });
+    expect((await change(60, "Increase my budget to 600")).code).toBe("LIMIT_RAISE_NOT_ALLOWED");
+    expect((await change(60, "Increase the time limit to 60")).code).toBe("OK");
+    expect(await saved(userId)).toMatchObject({ maxEtaMinutes: 60, maxTotal: 400, extraAllergens: ["gluten"] });
+    expect((await change(null, "Remove the time limit")).code).toBe("OK");
+    expect(await saved(userId)).toMatchObject({ maxEtaMinutes: null, maxTotal: 400, extraAllergens: ["gluten"] });
+  });
+
+  it("\"no new order\" is not a request to start over, which would drop the limits too", () => {
+    expect(asksToStartOver("no new order, just add a dosa")).toBe(false);
+    expect(asksToStartOver("no need to start over")).toBe(false);
+    expect(asksToStartOver("No, start over")).toBe(true);
   });
 });

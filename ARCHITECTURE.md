@@ -81,6 +81,8 @@ used by search, menu, cart, preview and place order.
 | Budget stated in a chat message ("a dessert under 150") | Genie's code reads it from the user's words and saves it before the model runs (`src/lib/domain/limits.ts`). Added after eval failure #34 |
 | Several explicit caps | The lowest one wins. A cap passed on a tool can only lower it |
 | Raising or removing a cap | Only `set_cart_limits`, and only with `user_request`: the user's own words clearly asking for that exact amount. Otherwise `LIMIT_RAISE_NOT_ALLOWED` |
+| "Remove" or "no" about something else ("no change to budget", "no peanuts", "remove the time limit") | The cap stays. A removal counts only when a whole part of the message asks for it and names money: "remove my budget", "no spending limit", "budget hata do" |
+| Unclear words ("remove the limit", "no budget") | Nothing changes |
 | "Suggest something else", "anything is fine", a yes to an alternative | Not a request to spend more: the cap stays |
 | Total above ₹2,000 | A second, separate confirmation (challenge) |
 | Order placed | Temporary limits reset |

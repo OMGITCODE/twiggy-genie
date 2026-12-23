@@ -1,13 +1,14 @@
 /**
  * The real /api/chat route with a scripted Gemini: what the user is told when a
- * model fails at the start, in the middle, or after the order already went through.
+ * model fails at the start, in the middle, or after the order already went through,
+ * and that a model can't change the user's limits by making up their words.
  */
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeDb, getDb } from "@/db/client";
 import { issueToken } from "@/lib/auth/tokens";
 import { FINISH_REPLY } from "@/lib/genie/consent";
 import { clearModelHealth } from "@/lib/genie/model-health";
-import { addToCart } from "@/lib/services/cart";
+import { addToCart, setCartLimits, viewCart } from "@/lib/services/cart";
 import { previewOrder } from "@/lib/services/checkout";
 import { listOrders } from "@/lib/services/orders";
 import { makeUser } from "./helpers";
@@ -123,5 +124,21 @@ describe("when a model fails during a chat turn", () => {
     const seen = JSON.stringify(gemini.prompt);
     expect(seen).toMatch(/"type":"tool-result","toolCallId":"c1"/);
     expect(seen).not.toContain('"c2"');
+  });
+});
+
+describe("when the model makes up the user's words", () => {
+  it("can't remove a saved budget or time limit after \"No change to budget\"", async () => {
+    const u = await makeUser({ diet: "veg", city: "Bengaluru" });
+    await setCartLimits(db, u, { max_total: 400, max_eta_minutes: 45 });
+    gemini.replies = [
+      calls("set_cart_limits", { max_total: null, user_request: "Remove my budget" }),
+      calls("clear_cart", { user_request: "Start over" }),
+      says("Your ₹400 budget stays."),
+    ];
+    const r = await chat(u, "No change to budget");
+    expect(r).toMatchObject({ error: undefined, text: "Your ₹400 budget stays." });
+    expect(JSON.stringify(gemini.prompt)).toContain("LIMIT_RAISE_NOT_ALLOWED");
+    expect((await viewCart(db, u)).active_limits).toMatchObject({ max_total: 400, max_eta_minutes: 45 });
   });
 });

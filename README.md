@@ -133,6 +133,8 @@ npm run ui:smoke              # headless browser test (first time: npx playwrigh
 - **Your budget stays your budget.** "Under 150" is read from your own words by code and saved on the
   cart before the model runs. "Suggest something else" or "anything is fine" keeps it. Only a clear
   request such as "increase my budget to ₹200" changes it, for Genie and for every other MCP client.
+  "No peanuts", "no change to budget" and "remove the time limit" don't touch it, and unclear words
+  ("remove the limit") change nothing.
 - **Model fallback:** `GENIE_MODEL` (default `gemini-3.1-flash-lite`), then `GENIE_FALLBACK_MODELS`
   (`gemini-3.5-flash-lite`, `gemini-3.6-flash`, `gemini-3.8-flash`). The next model is asked when one
   answers 429 (quota) or 5xx, or says nothing for 10 seconds. A model that is out of quota is left out
@@ -287,7 +289,7 @@ npm run eval -- http://localhost:3000          # another deployment
 npm run eval -- --readme                       # rewrite the "Latest results" table from latest.json
 ```
 
-### What `npm test` covers (312 tests, all passing; `npm run test:report` saves the count for `/evals`)
+### What `npm test` covers (379 tests, all passing; `npm run test:report` saves the count for `/evals`)
 
 - diet and allergen rules, ETA, text matching, the injection sanitizer (including reworded attacks);
 - search never returns a closed restaurant or a dish that breaks the user's diet or allergies, in all 6 cities;
@@ -308,6 +310,9 @@ npm run eval -- --readme                       # rewrite the "Latest results" ta
   the real chat route tells the user when a model fails before, during or after an order;
 - budget: what counts as a cap, a raise or neither; a real MCP client can't go over a saved cap with an
   alternative, a swap, a bigger inline cap or clear_cart (`tests/budget.test.ts`);
+- budget wording: 62 messages with ₹400 saved ("no change to budget", "remove the time limit", "budget
+  hata do"). After each one the test reads the saved cart: the budget is right, and the diet, allergies
+  and time limit are unchanged. A model that makes up "remove my budget" is refused;
 - memory: past orders and favourites re-checked against today's rules; reorder never places an order;
 - live tracking: SSE, no EventSource, reconnects, 3 failures then polling, cancel and delivery;
 - voice: interim and final speech text, error messages, rupees read as words, ids never spoken;
@@ -325,7 +330,8 @@ Chrome versions. Re-introducing that bug makes the smoke test fail.
 - The Gemini key is on the free tier, so Genie uses Flash-Lite first. Several people chatting at once can
   hit the per-minute limit; Genie then waits briefly or says it is busy. The MCP server needs no model.
 - Budget wording is read with patterns (`src/lib/domain/limits.ts`), so an unusual sentence can be missed.
-  The total is still shown in the preview for the user to approve.
+  An unclear request to raise or remove a budget changes nothing, so the user may have to say it again as
+  "remove my budget". The total is still shown in the preview for the user to approve.
 - An external MCP client can skip saving the cap or invent the user's words. The server enforces only
   what it is told (see ARCHITECTURE.md).
 - The agent eval's simulated user is rule-based, so it can't judge tone or helpfulness, only what was
@@ -343,6 +349,7 @@ AI tools are allowed in this round; this log records where they helped and how t
 
 | Date | Tool | What it helped with | How I checked it |
 |---|---|---|---|
+| 23 Dec | Claude | Budget rules, after my review found that "No change to budget", "Remove the time limit" and "No peanuts budget 300" all removed the saved budget. A removal must now be a whole request about money | Wrote my examples as tests first and saw them fail. Then compared the old and new rules on about 340 sentences, and joined harmless phrases in 447,000 ways: none raised or removed a budget |
 | 23 Dec | Claude | Fix for eval failure #34 (a ₹184 alternative after "a dessert under 150"), strengthened after my review: the first version only covered Genie | Tests through a real MCP client (alternative, swap, clear_cart, raise without permission) and a turn-by-turn budget conversation. Checking the data showed that nothing in Hyderabad costs ₹150 or less, so the right answer there is "nothing fits", not an order |
 | 21 Dec | Claude | Weather-aware suggestions and Hinglish search words | Unit tests with a fake weather API (rain, heat, cold, cache, timeout and errors) and database search tests for "kuch teekha chahiye" and "kuch meetha". The container could not reach the weather API, so the real call is checked on the live site at `/api/weather` |
 | 21 Dec | Claude | Voice ordering (Web Speech API): mic input that only fills the box, optional read-aloud | Unit tests with a fake microphone and speaker; the browser test drives a fake mic and checks nothing is sent by itself. It also caught the new mic button making the phone page scroll sideways, fixed |
