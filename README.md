@@ -325,6 +325,9 @@ npm run eval -- http://localhost:3000          # another deployment. A Vercel pr
 npm run eval -- --readme                       # rewrite the "Latest results" table from latest.json
 ```
 
+A full run uses most of a free key's daily quota, and the live chat uses the same quota. So a test copy can have its own
+key: in Vercel, add the same variable name for the environment "Preview" and that branch, then deploy the branch again.
+
 ### What `npm test` covers
 
 Run `npm run test:report` to refresh the saved test counts for `/evals`.
