@@ -96,7 +96,11 @@ async function signUpAndLogIn(page: Page) {
   if (!await page.getByPlaceholder("Name").evaluate((el) => el === document.activeElement)) throw new Error("Missing name should receive focus");
   await page.getByPlaceholder("Name").fill("Smoke Test");
   await page.getByPlaceholder("Email").fill(email);
-  await page.getByPlaceholder("Password (8+ characters)").fill(password);
+  const signupPassword = page.getByPlaceholder("Password (8+ characters)");
+  await signupPassword.fill("short");
+  await submit.click();
+  if (!await signupPassword.evaluate((el) => el === document.activeElement)) throw new Error("Short password was accepted");
+  await signupPassword.fill(password);
   await page.route("**/api/auth/signup", (r) => r.abort("failed"), { times: 1 });
   await submit.click();
   await page.getByRole("alert").filter({ hasText: "connection" }).waitFor();
@@ -117,6 +121,15 @@ async function signUpAndLogIn(page: Page) {
   await page.getByRole("button", { name: "Log out" }).click();
   await page.waitForURL("**/login");
   await page.setViewportSize({ width: 1280, height: 810 });
+  await page.goto(BASE);
+  await page.getByRole("link", { name: "Create an account" }).click();
+  await page.getByPlaceholder("Name").fill("Duplicate");
+  await page.getByPlaceholder("Email").fill(email);
+  await signupPassword.fill(password);
+  await submit.click();
+  await page.getByRole("alert").filter({ hasText: "already exists" }).waitFor();
+  await page.getByRole("main").getByRole("link", { name: "Log in" }).click();
+  await page.waitForURL("**/login");
   await page.getByPlaceholder("Email").fill(email);
   await page.getByPlaceholder("Password").fill(password);
   await page.getByRole("button", { name: /log in/i }).click();

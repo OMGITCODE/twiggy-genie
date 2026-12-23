@@ -162,7 +162,7 @@ Five kinds of checks. Only the first two go through the Genie agent and a real m
 | Additional agent eval | Our 10 harder cases ([`evals/extra-intents.json`](evals/extra-intents.json)) through `/api/chat` | `npm run eval` | Yes (Gemini) |
 | Deterministic regression tests | Vitest against a real Postgres, including 20 targeted regression cases over a real MCP client (in-process transport) | `npm test` | No |
 | Direct MCP integration test | Official MCP SDK client over HTTP: full order, replay refused, cancel, another user can't see it | `npm run mcp:smoke` | No |
-| Browser smoke test | Headless Chromium: test logins, sign up, log in, chat with a **mocked** Genie stream, cart refresh, dish and confirmation cards, Confirm by keyboard sends a clear yes, outage message, what Try again sends, phone layout, voice with a fake microphone and speaker, no runtime errors | `npm run ui:smoke` | No |
+| Browser smoke test | Headless Chromium: test logins, both homepage signup links, network errors and retries, profile reload, logout, login, chat with a **mocked** Genie stream, cart refresh, dish and confirmation cards, Confirm by keyboard sends a clear yes, outage message, what Try again sends, phone layout, voice with a fake microphone and speaker, no runtime errors | `npm run ui:smoke` | No |
 
 CI (`.github/workflows/ci.yml`) runs typecheck, lint, `npm test`, build, `mcp:smoke` and `ui:smoke` on
 every push and PR, against its own throwaway Postgres. It never touches the production database and
@@ -357,6 +357,7 @@ AI tools are allowed in this round; this log records where they helped and how t
 
 | Date | Tool | What it helped with | How I checked it |
 |---|---|---|---|
+| 23 Dec | Codex | Signup and login error handling, session-aware navigation and profile recovery | Chromium exercised both mobile signup links, simulated a failed request and HTML 500, retried signup, loaded the profile after a failed fetch, refreshed, logged out and logged in again. |
 | 23 Dec | Claude | The two shared test logins, a header without "Log in" once you are logged in, and a cleanup: comments in the wrong place, a wrong label in the architecture drawing, one unused package | Logged in with both on a local production build. The browser test now checks both logins and the header on every push |
 | 23 Dec | Claude | Budget rules, after my review found that "No change to budget", "Remove the time limit" and "No peanuts budget 300" all removed the saved budget. A removal must now be a whole request about money | Wrote my examples as tests first and saw them fail. Then checked the new rules on about 450 sentences, and joined harmless phrases in 464,000 ways: none wrongly raised or removed a budget |
 | 23 Dec | Claude | Fix for eval failure #34 (a ₹184 alternative after "a dessert under 150"), strengthened after my review: the first version only covered Genie | Tests through a real MCP client (alternative, swap, clear_cart, raise without permission) and a turn-by-turn budget conversation. Checking the data showed that nothing in Hyderabad costs ₹150 or less, so the right answer there is "nothing fits", not an order |
