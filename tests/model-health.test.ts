@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { GENIE_MODEL, firstAnswer, modelOrder, type ModelUse } from "@/lib/genie/agent";
-import { availableModels, clearModelHealth, markFailed, msToQuotaReset, restMs } from "@/lib/genie/model-health";
+import { availableModels, clearModelHealth, markFailed, markWorking, msToQuotaReset, msUntilAvailable, restMs } from "@/lib/genie/model-health";
 
 const now = Date.UTC(2026, 11, 23, 7, 30); // 1:00 PM IST, 30 minutes before the reset
 const daily = { statusCode: 429, responseBody: '{"quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier","retryDelay":"12s"}' };
@@ -22,11 +22,27 @@ describe("skipping models that can't answer", () => {
     expect(restMs({ statusCode: 503 }, now)).toBe(120_000);
     expect(restMs({ statusCode: 504 }, now)).toBe(120_000);
   });
-  it("our own bad request doesn't rest a model, and with all models resting everything is tried", () => {
+  it("our own bad request doesn't rest a model", () => {
     markFailed("a", { statusCode: 400 }, now);
     expect(availableModels(["a", "b"], now)).toEqual(["a", "b"]);
+  });
+  it("with every model out of quota, only the one that is back first is asked", () => {
     markFailed("a", daily, now);
     markFailed("b", perMinute, now);
+    markFailed("c", daily, now);
+    expect(availableModels(["a", "b", "c"], now)).toEqual(["b"]);
+    expect(msUntilAvailable(["a", "b", "c"], now)).toBe(12_000);
+  });
+  it("a slow or failing model goes to the back of the queue instead of being left out", () => {
+    markFailed("a", { statusCode: 504 }, now);
+    expect(availableModels(["a", "b", "c"], now)).toEqual(["b", "c", "a"]);
+    markFailed("b", daily, now); // out of quota: left out
+    expect(availableModels(["a", "b", "c"], now)).toEqual(["c", "a"]);
+    expect(availableModels(["a", "b", "c"], now + 120_000)).toEqual(["a", "c"]); // 2 minutes later "a" is first again
+  });
+  it("a model that answers is healthy again", () => {
+    markFailed("a", { statusCode: 503 }, now);
+    markWorking("a");
     expect(availableModels(["a", "b"], now)).toEqual(["a", "b"]);
   });
   it("a benchmark can only reorder our own models", () => {
@@ -39,6 +55,7 @@ describe("skipping models that can't answer", () => {
 
 describe("when every model is busy", () => {
   const busy = (retry: string) => Object.assign(new Error("quota"), { statusCode: 429, responseBody: `{"retryDelay":"${retry}"}` });
+  const down = () => Object.assign(new Error("down"), { statusCode: 503 });
   /** Fails each model `failures` times, then answers. */
   const run = async (failures: number, error: () => Error) => {
     const used: ModelUse = { id: "", skipped: [] };
@@ -60,8 +77,18 @@ describe("when every model is busy", () => {
   });
   it("doesn't wait for a long limit, an outage or a bad request", async () => {
     expect((await run(99, () => busy("50s"))).waits).toEqual([]);
-    expect((await run(99, () => Object.assign(new Error("down"), { statusCode: 503 }))).waits).toEqual([]);
+    expect((await run(99, down)).waits).toEqual([]);
     const bad = await run(99, () => Object.assign(new Error("bad request"), { statusCode: 400 }));
     expect(bad).toMatchObject({ answer: "bad request", waits: [] });
+  });
+  // Found after the 23 Dec run: one slow answer from "a" left all the work to "b", and once "b"
+  // was rate limited Genie said "busy" without asking "a" again.
+  it("asks a model that was slow a moment ago before saying busy", async () => {
+    markFailed("a", { statusCode: 504 });
+    const asked: string[] = [];
+    const used: ModelUse = { id: "", skipped: [] };
+    const answer = await firstAnswer(["a", "b"], async (id) => { asked.push(id); if (id === "b") throw busy("45s"); return id; }, used);
+    expect({ answer, asked, used }).toEqual({ answer: "a", asked: ["b", "a"], used: { id: "a", skipped: ["b 429"] } });
+    expect(availableModels(["a", "b"])).toEqual(["a"]); // "a" is healthy again, "b" waits for Google's 45s
   });
 });

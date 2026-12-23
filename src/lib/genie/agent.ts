@@ -23,7 +23,7 @@ import { getProfile } from "@/lib/services/users";
 import { fetchCityWeather, weatherSuggestion, type WeatherHint } from "@/lib/domain/weather";
 import { buildMcpServer } from "@/mcp/server";
 import { isClearYes } from "./consent";
-import { availableModels, markFailed, msUntilAvailable } from "./model-health";
+import { availableModels, markFailed, markWorking, msUntilAvailable } from "./model-health";
 
 export const GENIE_MODEL = process.env.GENIE_MODEL ?? "gemini-3.1-flash-lite";
 export const MAX_STEPS = 10;
@@ -47,11 +47,7 @@ function withoutThinkingLevel<P extends { providerOptions?: Record<string, Recor
   return { ...params, providerOptions: { ...params.providerOptions, google } };
 }
 
-/**
- * The model Genie talks to: GENIE_MODEL, and if Google says it is overloaded,
- * the same request goes to the next model in FALLBACK_MODELS. `used.id` records
- * which model actually answered, for the eval report.
- */
+/** How long a model may stay silent before the next one is asked. */
 const FIRST_CHUNK_TIMEOUT_MS = Number(process.env.GENIE_FIRST_CHUNK_TIMEOUT_MS ?? 10_000);
 
 export class SlowModelError extends Error {
@@ -61,16 +57,25 @@ export class SlowModelError extends Error {
 type StreamResult = Awaited<ReturnType<ReturnType<typeof google>["doStream"]>>;
 type StreamPart = StreamResult["stream"] extends ReadableStream<infer T> ? T : never;
 
+/** Gemini can also fail INSIDE a stream that started fine. That arrives as a plain object, not an Error. */
+function streamError(e: unknown): Error {
+  const { message, statusCode, data } = e as { message?: string; statusCode?: number; data?: unknown };
+  return Object.assign(new Error(message ?? "the model failed"), { statusCode, responseBody: JSON.stringify(data ?? {}) });
+}
+
 /**
  * Starts one model call and waits for its first real output (text, reasoning or
  * a tool call). If nothing arrives in time, the call is cancelled and a
  * SlowModelError is thrown. Gemini under heavy load can accept a request and
  * then stay silent for minutes, which is worse for a chat than a quick "busy".
+ * A "busy" error as the first output is thrown too, so the next model is asked.
+ * After the first output it is too late to switch: `onLateError` only reports it.
  */
 export async function startWithDeadline(
   start: (signal: AbortSignal) => PromiseLike<StreamResult>,
   outer?: AbortSignal,
   ms = FIRST_CHUNK_TIMEOUT_MS,
+  onLateError?: (err: unknown) => void,
 ): Promise<StreamResult> {
   const ctl = new AbortController();
   outer?.addEventListener("abort", () => ctl.abort(outer.reason));
@@ -83,6 +88,7 @@ export async function startWithDeadline(
     for (;;) {
       const next = await Promise.race([reader.read(), deadline]);
       if (next.done) break;
+      if (next.value.type === "error" && isBusy(next.value.error)) throw streamError(next.value.error);
       early.push(next.value);
       if (next.value.type !== "stream-start" && next.value.type !== "response-metadata") break;
     }
@@ -92,9 +98,13 @@ export async function startWithDeadline(
         early.forEach((part) => c.enqueue(part));
       },
       async pull(c) {
-        const { done, value } = await reader.read();
-        if (done) c.close();
-        else c.enqueue(value);
+        const { done, value } = await reader.read().catch((err) => {
+          onLateError?.(err); // the connection broke
+          throw err;
+        });
+        if (done) return c.close();
+        if (value.type === "error") onLateError?.(value.error);
+        c.enqueue(value);
       },
       cancel: (reason) => reader.cancel(reason),
     });
@@ -107,12 +117,19 @@ export async function startWithDeadline(
 }
 
 /**
- * The model Genie talks to: GENIE_MODEL first; if Google says it is busy
- * (429/5xx) or it gives no answer within 10s, the same request goes to the next
- * model in FALLBACK_MODELS, and the failed model is left alone for a while
- * (model-health.ts). `first` puts one of our own models first, for benchmarks. `used.id` records which model actually answered.
+ * What happened to the models in this turn, sent with the reply and saved by the evals.
+ * `id` is the model that answered. `skipped` lists each failure, e.g. "gemini-3.8-flash 429",
+ * or "gemini-3.5-flash-lite 503 mid-answer" when it broke off after it had started.
  */
 export type ModelUse = { id: string; skipped: string[] };
+
+function noteFailure(used: ModelUse, id: string, err: unknown, when = "") {
+  const { statusCode, message } = err as { statusCode?: number; message?: string };
+  const note = `${id} ${statusCode ?? "?"}${when}`;
+  if (!used.skipped.includes(note)) used.skipped.push(note);
+  console.warn(`[genie] ${note}: ${message?.slice(0, 80)}`);
+  markFailed(id, err);
+}
 
 /** GENIE_MODEL and its fallbacks, optionally with another one of them first. Unknown names are ignored. */
 export function modelOrder(first?: string | null): string[] {
@@ -141,13 +158,12 @@ export async function firstAnswer<T>(
       if (last !== undefined && !isBusy(last)) break;
       try {
         used.id = id;
-        return await call(id);
+        const answer = await call(id);
+        markWorking(id);
+        return answer;
       } catch (e) {
-        const status = (e as { statusCode?: number }).statusCode;
-        tried.push(`${id}: ${status ?? ""} ${(e as Error).message?.slice(0, 80)}`);
-        if (!used.skipped.includes(`${id} ${status ?? "?"}`)) used.skipped.push(`${id} ${status ?? "?"}`);
-        console.warn(`[genie] ${tried.at(-1)}`);
-        markFailed(id, e);
+        noteFailure(used, id, e);
+        tried.push(`${id}: ${(e as { statusCode?: number }).statusCode ?? ""} ${(e as Error).message?.slice(0, 80)}`);
         last = e;
       }
     }
@@ -155,10 +171,16 @@ export async function firstAnswer<T>(
     if (!isBusy(last) || wait > MAX_WAIT_MS || round === MAX_WAITS) break;
     await sleep(wait + 250);
   }
-  if (tried.length > 1) throw Object.assign(new Error(`every model failed. ${tried.join(" | ")}`), { statusCode: (last as { statusCode?: number }).statusCode });
-  throw last;
+  if (!isBusy(last)) throw last; // our own bad request, or no connection: another model won't help
+  throw Object.assign(new Error(`every model failed. ${tried.join(" | ")}`), { statusCode: (last as { statusCode: number }).statusCode });
 }
 
+/**
+ * The model Genie talks to: GENIE_MODEL first; if Google says it is busy (429/5xx) or it
+ * gives no answer within 10s, the same request goes to the next model in FALLBACK_MODELS.
+ * model-health.ts remembers the failure, so the next step doesn't run into it again.
+ * `first` puts one of our own models first, for benchmarks.
+ */
 export function genieModel(used: ModelUse, first?: string | null) {
   return wrapLanguageModel({
     model: google(GENIE_MODEL),
@@ -170,7 +192,12 @@ export function genieModel(used: ModelUse, first?: string | null) {
           (id) => {
             params.abortSignal?.throwIfAborted(); // the user left while we waited
             const p = id.startsWith("gemini-2") ? withoutThinkingLevel(params) : params;
-            return startWithDeadline((signal) => google(id).doStream({ ...p, abortSignal: signal }), params.abortSignal);
+            return startWithDeadline(
+              (signal) => google(id).doStream({ ...p, abortSignal: signal }),
+              params.abortSignal,
+              undefined, // the normal deadline
+              (err) => noteFailure(used, id, err, " mid-answer"),
+            );
           },
           used,
         ),
@@ -259,6 +286,7 @@ async function shownInEarlierTurn(db: DB, userId: string, confirmationId: string
     .where(and(eq(orderConfirmations.id, confirmationId), eq(orderConfirmations.userId, userId)))
     .limit(1);
   if (!conf) return true; // let the server answer CONFIRMATION_INVALID
+  if (conf.status === "used") return true; // already ordered: the server refuses a second order and points to track_order
   if (conf.status !== "active") return false; // a newer preview replaced it: the yes was for something else
   if (conf.createdAt >= turnStart) return false; // previewed in this same turn: the user hasn't seen it yet
   if (challengeId) {
@@ -304,6 +332,7 @@ export async function startGenie({ db, userId, messages, lastUserText, firstMode
   const { tools: mcpTools } = await client.listTools();
 
   const tools: ToolSet = {};
+  const turn = { orderPlaced: false }; // for the error text, if a model fails after the order
   let lastCartVersion: number | null = null;
   const searches = new Map<string, unknown>(); // this turn's searches and their results
   for (const t of mcpTools) {
@@ -313,9 +342,11 @@ export async function startGenie({ db, userId, messages, lastUserText, firstMode
       execute: async (input, { toolCallId }) => {
         const args = { ...((input ?? {}) as Record<string, unknown>) };
         // Retry safety: the tool call id is the request_id, so if this exact call
-        // is ever executed twice the cart still changes once. reorder also gets the
-        // cart version Genie last saw, so it can't apply on top of a changed cart.
-        if (t.name === "add_to_cart" || t.name === "reorder") args.request_id ??= `genie_${toolCallId}`;
+        // is ever executed twice the cart still changes once. Never one the model made
+        // up: if it reused "req_1" for another dish, that dish would not be added.
+        // reorder also gets the cart version Genie last saw, so it can't apply on top
+        // of a changed cart.
+        if (t.name === "add_to_cart" || t.name === "reorder") args.request_id = `genie_${toolCallId}`;
         if (t.name === "reorder" && lastCartVersion != null) args.expected_cart_version ??= lastCartVersion;
         // Only the user's real words can raise or reset a limit, whatever the model writes.
         if (t.name === "set_cart_limits" || t.name === "clear_cart") args.user_request = lastUserText.slice(0, 500);
@@ -340,6 +371,7 @@ export async function startGenie({ db, userId, messages, lastUserText, firstMode
           }
         }
         const res = await client.callTool({ name: t.name, arguments: args });
+        if (t.name === "place_order" && !res.isError) turn.orderPlaced = true;
         const version = (res.structuredContent as { cart_version?: number } | undefined)?.cart_version;
         if (!res.isError && typeof version === "number") lastCartVersion = version;
         if (t.name === "search_restaurants" && !res.isError) {
@@ -382,22 +414,24 @@ export async function startGenie({ db, userId, messages, lastUserText, firstMode
       await server.close().catch(() => {});
     },
   });
-  return { result, used };
+  return { result, used, turn };
 }
 
 /**
- * Turns a model or tool error into a short message for the chat. Logged in full
- * on the server. Provider messages never contain the API key, so a short
- * excerpt is safe to show and makes quota or model-name problems obvious.
+ * Turns a model or tool error into a short message for the chat. Logged in full on the
+ * server. A model can also fail AFTER place_order worked, while it writes its reply, so
+ * the text only says "nothing was ordered" when that is true.
  */
-export function describeGenieError(error: unknown): string {
+export function describeGenieError(error: unknown, orderPlaced = false): string {
   console.error("[genie]", error); // full detail stays in the server log
   const e = error as { statusCode?: number; message?: string; lastError?: { statusCode?: number; message?: string } };
   const status = e.statusCode ?? e.lastError?.statusCode;
   const msg = e.lastError?.message ?? e.message ?? String(error);
-  const saved = "Nothing was ordered, and your cart is saved.";
-  if (status === 429 || /every model failed|quota|overloaded|unavailable/i.test(msg) || (status != null && status >= 500)) {
-    return `Genie's AI model is busy or unavailable right now. ${saved} Please try again in a minute.`;
+  const busy = status === 429 || /every model failed|quota|overloaded|unavailable/i.test(msg) || (status != null && status >= 500);
+  if (orderPlaced) {
+    return `Genie placed your order, but ${busy ? "its AI model is busy or unavailable right now" : "then hit a problem"}, so this reply was cut off. You can follow the order under “Recent orders”. There's no need to order again.`;
   }
+  const saved = "Nothing was ordered, and your cart is saved.";
+  if (busy) return `Genie's AI model is busy or unavailable right now. ${saved} Please try again in a minute.`;
   return `Genie hit a problem${status ? ` (error ${status})` : ""}. ${saved} Please try again.`;
 }

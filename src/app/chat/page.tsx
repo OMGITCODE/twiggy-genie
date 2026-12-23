@@ -6,6 +6,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { trackOrder } from "@/lib/client/live-order";
 import { listen, recognitionCtor, speak, type VoiceLang } from "@/lib/client/voice";
+import { FINISH_REPLY } from "@/lib/genie/consent";
 import {
   ConfirmCard,
   DishCards,
@@ -185,6 +186,10 @@ export default function ChatPage() {
   // Only the newest preview / ₹2,000 check gets live buttons, and only while Genie is waiting for the user.
   const last = messages.at(-1);
   const latestDecision = last?.role === "assistant" ? last.parts.filter(isDecisionPart).at(-1) : undefined;
+  // After a failed reply: what its tools already did is real, so "Try again" must not do it twice.
+  const orderPlaced = latestDecision?.toolName === "place_order" && !toolError(latestDecision);
+  const toolsRan = last?.role === "assistant" && last.parts.some((p) => p.type === "dynamic-tool" && p.state === "output-available");
+  const tryAgain = () => (toolsRan ? send(FINISH_REPLY) : regenerate());
   const latestPreviewId = messages
     .flatMap((m) => m.parts)
     .filter((p): p is ToolPart => isDecisionPart(p) && p.toolName === "preview_order")
@@ -252,8 +257,14 @@ export default function ChatPage() {
           {status === "submitted" && <p className="text-sm text-neutral-500">Genie is thinking...</p>}
           {error && (
             <div role="alert" className="rounded border border-red-200 bg-red-50 p-3 text-sm text-red-800">
-              <p>{error.message.startsWith("Genie") ? error.message : "Genie couldn't be reached (network or server problem). Nothing was ordered, and your cart is saved."}</p>
-              <button onClick={() => regenerate()} className="mt-2 rounded border border-red-300 bg-white px-3 py-1 hover:bg-red-100">Try again</button>
+              <p>
+                {error.message.startsWith("Genie")
+                  ? error.message
+                  : orderPlaced
+                    ? "The connection broke after your order was placed. You can follow it under “Recent orders”."
+                    : "Genie couldn't be reached (network or server problem). If you had just confirmed an order, check “Recent orders” before you try again."}
+              </p>
+              {!orderPlaced && <button onClick={tryAgain} className="mt-2 rounded border border-red-300 bg-white px-3 py-1 hover:bg-red-100">Try again</button>}
             </div>
           )}
           <div ref={bottom} />

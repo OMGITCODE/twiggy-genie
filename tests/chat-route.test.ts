@@ -1,0 +1,127 @@
+/**
+ * The real /api/chat route with a scripted Gemini: what the user is told when a
+ * model fails at the start, in the middle, or after the order already went through.
+ */
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { closeDb, getDb } from "@/db/client";
+import { issueToken } from "@/lib/auth/tokens";
+import { FINISH_REPLY } from "@/lib/genie/consent";
+import { clearModelHealth } from "@/lib/genie/model-health";
+import { addToCart } from "@/lib/services/cart";
+import { previewOrder } from "@/lib/services/checkout";
+import { listOrders } from "@/lib/services/orders";
+import { makeUser } from "./helpers";
+import restaurantsJson from "../data/restaurants.json";
+import dishesJson from "../data/dishes.json";
+
+type Part = { type: string; [k: string]: unknown };
+/** The scripted replies, one per model call: stream parts, or an HTTP error status. */
+const gemini = vi.hoisted(() => ({ replies: [] as (Part[] | number)[], asked: [] as string[], prompt: [] as unknown[] }));
+vi.mock("@ai-sdk/google", async () => {
+  const { MockLanguageModelV4, convertArrayToReadableStream } = await import("ai/test");
+  const google = (id: string) =>
+    new MockLanguageModelV4({
+      modelId: id,
+      doStream: async ({ prompt }) => {
+        gemini.asked.push(id);
+        gemini.prompt = prompt;
+        const reply = gemini.replies.shift() ?? 503;
+        if (typeof reply === "number") throw Object.assign(new Error("The model is overloaded"), { statusCode: reply });
+        return { stream: convertArrayToReadableStream([{ type: "stream-start", warnings: [] }, ...reply] as never) };
+      },
+    });
+  return { google };
+});
+const { POST } = await import("@/app/api/chat/route");
+const { modelOrder } = await import("@/lib/genie/agent");
+
+const usage = { inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 5, text: 5, reasoning: 0 } };
+const finish = (unified: string): Part => ({ type: "finish", finishReason: { unified, raw: undefined }, usage });
+const says = (text: string): Part[] => [{ type: "text-start", id: "t" }, { type: "text-delta", id: "t", delta: text }, { type: "text-end", id: "t" }, finish("stop")];
+const calls = (toolName: string, input: unknown): Part[] => [{ type: "tool-call", toolCallId: `call_${toolName}`, toolName, input: JSON.stringify(input) }, finish("tool-calls")];
+const overloaded: Part = { type: "error", error: { message: "The model is overloaded", statusCode: 503 } };
+
+const db = getDb();
+afterAll(() => closeDb());
+beforeEach(() => {
+  clearModelHealth();
+  gemini.replies = [];
+  gemini.asked = [];
+  process.env.GOOGLE_GENERATIVE_AI_API_KEY = "test-key"; // never used: the model is a fake
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+});
+
+const open = new Set(restaurantsJson.filter((r) => r.is_open && r.city === "Bengaluru").map((r) => r.id));
+const dish = dishesJson.find((d) => open.has(d.restaurant_id) && d.veg_type === "veg" && d.allergens.length === 0 && d.price < 400)!;
+
+/** Sends one message and returns the text, the error and the metadata that reach the browser. */
+async function chat(userId: string, text: string, before: object[] = []) {
+  const token = await issueToken(db, userId, "mcp", 60_000);
+  const res = await POST(new Request("http://test/api/chat", {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+    body: JSON.stringify({ messages: [...before, { id: "last", role: "user", parts: [{ type: "text", text }] }] }),
+  }));
+  const chunks = (await res.text()).split("\n").filter((l) => l.startsWith("data: {")).map((l) => JSON.parse(l.slice(6)) as { type: string; delta?: string; errorText?: string; messageMetadata?: object });
+  return {
+    text: chunks.filter((c) => c.type === "text-delta").map((c) => c.delta).join(""),
+    error: chunks.find((c) => c.type === "error")?.errorText,
+    meta: Object.assign({}, ...chunks.map((c) => c.messageMetadata ?? {})) as { model?: string; skippedModels?: string[] },
+  };
+}
+const [first, second] = modelOrder();
+
+describe("when a model fails during a chat turn", () => {
+  it("asks the next model if the first reply is an error inside the stream", async () => {
+    gemini.replies = [[overloaded, finish("error")], says("What are you in the mood for?")];
+    const r = await chat(await makeUser({ diet: "veg", city: "Bengaluru" }), "I'm hungry");
+    expect(r).toMatchObject({ text: "What are you in the mood for?", error: undefined, meta: { model: second, skippedModels: [`${first} 503`] } });
+    expect(gemini.asked).toEqual([first, second]);
+  });
+
+  it("says why each model failed when none of them answers", async () => {
+    const r = await chat(await makeUser({ diet: "veg", city: "Bengaluru" }), "I'm hungry");
+    expect(r.error).toMatch(/busy or unavailable.*Nothing was ordered/);
+    expect(r.meta.skippedModels).toEqual(modelOrder().map((m) => `${m} 503`));
+  });
+
+  it("records a failure in the middle of an answer", async () => {
+    gemini.replies = [[{ type: "text-start", id: "t" }, { type: "text-delta", id: "t", delta: "Total ₹34" }, overloaded, finish("error")]];
+    const r = await chat(await makeUser({ diet: "veg", city: "Bengaluru" }), "I'm hungry");
+    expect(r).toMatchObject({ text: "Total ₹34", meta: { model: first, skippedModels: [`${first} 503 mid-answer`] } });
+    expect(r.error).toMatch(/Nothing was ordered/);
+  });
+
+  it("never says 'nothing was ordered' after the order went through", async () => {
+    const u = await makeUser({ diet: "veg", city: "Bengaluru" });
+    await addToCart(db, u, { dish_id: dish.id });
+    const preview = await previewOrder(db, u);
+    gemini.replies = [calls("place_order", { confirmation_id: preview.confirmation_id })]; // then every model is down
+    const r = await chat(u, "Yes, place the order");
+    expect(await listOrders(db, u)).toHaveLength(1);
+    expect(r.error).toMatch(/placed your order/i);
+    expect(r.error).not.toMatch(/nothing was ordered/i);
+  });
+
+  it("after Try again, the model sees what the broken reply already did, without its half-made tool call", async () => {
+    const u = await makeUser({ diet: "veg", city: "Bengaluru" });
+    const broken = [
+      { id: "u1", role: "user", parts: [{ type: "text", text: "a dosa please" }] },
+      {
+        id: "a1",
+        role: "assistant",
+        parts: [
+          { type: "dynamic-tool", toolName: "add_to_cart", toolCallId: "c1", state: "output-available", input: { dish_id: dish.id }, output: { cart_version: 1 } },
+          { type: "dynamic-tool", toolName: "preview_order", toolCallId: "c2", state: "input-available", input: {} }, // the model failed here
+        ],
+      },
+    ];
+    gemini.replies = [says("One dosa is in your cart. Shall I place the order?")];
+    const r = await chat(u, FINISH_REPLY, broken);
+    expect(r).toMatchObject({ error: undefined, text: "One dosa is in your cart. Shall I place the order?" });
+    const seen = JSON.stringify(gemini.prompt);
+    expect(seen).toMatch(/"type":"tool-result","toolCallId":"c1"/);
+    expect(seen).not.toContain('"c2"');
+  });
+});

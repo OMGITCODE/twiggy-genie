@@ -2,14 +2,17 @@
  * Remembers which Gemini models are out of quota or failing, so Genie doesn't
  * knock on the same closed door at every step of every turn.
  *
- *   429 with a per-DAY quota  -> skip until the free quota resets (midnight in California, about 1:30 PM IST in winter)
- *   429 per minute            -> skip for the time Google asks (or 60s)
- *   5xx or no answer in time  -> skip for 2 minutes
+ *   429 with a per-DAY quota  -> left out until the free quota resets (midnight in California, about 1:30 PM IST in winter)
+ *   429 per minute            -> left out for the time Google asks (or 60s)
+ *   5xx or no answer in time  -> goes to the back of the queue for 2 minutes
  *
- * Kept in memory: each server instance learns it once, which needs no extra
- * database call. If every model is resting, all are tried anyway.
+ * With a quota, Google tells us when to come back. The 2 minutes after a slow or
+ * failed answer are only our guess, so that model is still asked before Genie
+ * says "busy". Kept in memory: each server instance learns it once, which needs
+ * no extra database call.
  */
-const restingUntil = new Map<string, number>();
+type Rest = { until: number; outOfQuota: boolean };
+const resting = new Map<string, Rest>();
 
 type ApiFailure = { statusCode?: number; responseBody?: string; message?: string };
 
@@ -33,21 +36,34 @@ export function restMs(err: unknown, now = Date.now()): number {
 
 export function markFailed(model: string, err: unknown, now = Date.now()) {
   const ms = restMs(err, now);
-  if (ms > 0) restingUntil.set(model, now + ms);
+  if (ms > 0) resting.set(model, { until: now + ms, outOfQuota: (err as ApiFailure).statusCode === 429 });
 }
 
-/** The models worth trying now, in order. Never empty: with all resting, everything is tried again. */
+/** The model answered, so it gets its normal place back. */
+export function markWorking(model: string) {
+  resting.delete(model);
+}
+
+const restUntil = (model: string) => resting.get(model)?.until ?? 0;
+
+/**
+ * Whom to ask now, in order: healthy models first, then the slow or failing ones.
+ * Models out of quota are left out. If that leaves nobody, only the one that is back
+ * first is asked, so a used-up daily quota isn't tried again and again.
+ */
 export function availableModels(models: string[], now = Date.now()): string[] {
-  const up = models.filter((m) => (restingUntil.get(m) ?? 0) <= now);
-  return up.length ? up : models;
+  const healthy = models.filter((m) => restUntil(m) <= now);
+  const slow = models.filter((m) => restUntil(m) > now && !resting.get(m)!.outOfQuota);
+  const queue = [...healthy, ...slow];
+  return queue.length ? queue : [...models].sort((a, b) => restUntil(a) - restUntil(b)).slice(0, 1);
 }
 
 /** With every model resting: how long until the first one is back (0 = one is available now). */
 export function msUntilAvailable(models: string[], now = Date.now()): number {
-  return Math.max(0, Math.min(...models.map((m) => (restingUntil.get(m) ?? 0) - now)));
+  return Math.max(0, Math.min(...models.map(restUntil)) - now);
 }
 
 /** Only for tests. */
 export function clearModelHealth() {
-  restingUntil.clear();
+  resting.clear();
 }

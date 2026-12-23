@@ -31,13 +31,16 @@ export async function POST(req: Request) {
     // Benchmarks only: an API client may ask for another one of OUR configured models first.
     const firstModel = bearer ? req.headers.get("x-genie-model") : null;
     const started = Date.now();
-    const { result, used } = await startGenie({ db, userId, messages: await convertToModelMessages(recent), lastUserText, firstModel });
+    // A reply that broke off can leave a tool call without a result; the model can't read those.
+    const history = await convertToModelMessages(recent, { ignoreIncompleteToolCalls: true });
+    const { result, used, turn } = await startGenie({ db, userId, messages: history, lastUserText, firstModel });
     return createUIMessageStreamResponse({
       stream: toUIMessageStream({
         stream: result.stream,
-        onError: describeGenieError,
+        onError: (err) => describeGenieError(err, turn.orderPlaced),
         messageMetadata: ({ part }) => {
           if (part.type === "start") return { model: GENIE_MODEL };
+          if (part.type === "error") return { model: used.id, skippedModels: used.skipped }; // why it failed, for the evals
           if (part.type === "finish") {
             return {
               model: used.id,

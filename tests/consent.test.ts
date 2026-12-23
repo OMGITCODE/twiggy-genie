@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isClearYes } from "@/lib/genie/consent";
+import { FINISH_REPLY, isClearYes } from "@/lib/genie/consent";
 
 describe("isClearYes: the whole reply must be an approval", () => {
   it.each([
@@ -19,6 +19,7 @@ describe("isClearYes: the whole reply must be an approval", () => {
   ])("accepts %s", (t) => expect(isClearYes(t)).toBe(true));
 
   it.each([
+    FINISH_REPLY, // sent by "Try again"; the broken reply may have shown a preview
     // conditional or partial approvals
     "Yes, only one.",
     "Okay, tomorrow.",

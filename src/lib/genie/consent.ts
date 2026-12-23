@@ -61,3 +61,10 @@ export function isClearYes(text: string): boolean {
   if (words.length === 0 || words.every((w) => FILLERS.has(w))) return false;
   return allApproval(words);
 }
+
+/**
+ * What "Try again" sends when part of the broken reply already happened (a dish is in the
+ * cart, say). Asking the original message again could add that dish twice. It must never
+ * count as a yes, because the broken reply may have shown a preview.
+ */
+export const FINISH_REPLY = "Your last reply was cut off. Please finish it.";

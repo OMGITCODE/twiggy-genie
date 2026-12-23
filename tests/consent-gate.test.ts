@@ -8,6 +8,7 @@ import { AppError } from "@/lib/errors";
 import { placeOrderAllowed } from "@/lib/genie/agent";
 import { addToCart } from "@/lib/services/cart";
 import { placeOrder, previewOrder } from "@/lib/services/checkout";
+import { listOrders } from "@/lib/services/orders";
 import { makeUser } from "./helpers";
 import restaurantsJson from "../data/restaurants.json";
 import dishesJson from "../data/dishes.json";
@@ -55,5 +56,16 @@ describe("Genie place_order gate", () => {
     const args = { confirmation_id: p.confirmation_id, challenge_id: challenge };
     expect(await placeOrderAllowed(db, u, args, "Yes, I confirm the higher amount. Place it.", turn2)).toBe(false);
     expect(await placeOrderAllowed(db, u, args, "Yes, I confirm the higher amount. Place it.", later())).toBe(true);
+  });
+
+  it("a second yes to an order that already went through is answered by the server, with no second order", async () => {
+    const u = await makeUser({ diet: "veg", allergens: [], city: "Bengaluru" });
+    await addToCart(db, u, { dish_id: safe.id });
+    const p = await previewOrder(db, u);
+    await placeOrder(db, u, { confirmation_id: p.confirmation_id });
+    // The reply got lost, so the user taps "Try again" and the same yes arrives once more.
+    expect(await placeOrderAllowed(db, u, { confirmation_id: p.confirmation_id }, "Yes, place the order", later())).toBe(true);
+    await expect(placeOrder(db, u, { confirmation_id: p.confirmation_id })).rejects.toMatchObject({ code: "CONFIRMATION_USED" });
+    expect(await listOrders(db, u)).toHaveLength(1);
   });
 });
