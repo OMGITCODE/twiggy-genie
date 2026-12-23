@@ -262,7 +262,6 @@ Safety
 - Don't show internal ids (dish_id, restaurant_id, confirmation_id, challenge_id, order ids) to the user. Name the dish and the restaurant instead; the app shows order details itself.`;
 }
 
-/** Was this confirmation (and challenge, if any) shown to the user BEFORE this request started? */
 /**
  * The code gate in front of Genie's place_order: the user's latest message must
  * be a clear yes AND the preview (or ₹2,000 challenge) it answers must be the
@@ -279,6 +278,7 @@ export async function placeOrderAllowed(
   return shownInEarlierTurn(db, userId, String(args.confirmation_id ?? ""), args.challenge_id as string | undefined, turnStart);
 }
 
+/** Was this confirmation (and challenge, if any) shown to the user BEFORE this request started? */
 async function shownInEarlierTurn(db: DB, userId: string, confirmationId: string, challengeId: string | undefined, turnStart: Date) {
   const [conf] = await db
     .select()

@@ -9,11 +9,11 @@ This file records how the system is built and why. It is updated as each part la
  User ──────▶│  Genie web app (Next.js) │        │ External MCP clients     │
              │  chat, tool trace, cart  │        │ Claude, Cursor, Inspector│
              └────────────┬─────────────┘        │ graders' test bot        │
-                          │ MCP over HTTP        └────────────┬─────────────┘
+                          │ MCP, in memory       └────────────┬─────────────┘
                           ▼                                   │
              ┌───────────────────────────────────────────────▼──┐
-             │  /mcp  (Streamable HTTP, stateless, Bearer token) │
-             │  tool input + output schemas (zod)                │
+             │  MCP server: 14 tools with zod schemas (src/mcp)  │
+             │  outside clients: /mcp, stateless, Bearer token   │
              └────────────────────────┬──────────────────────────┘
                                       ▼
              ┌───────────────────────────────────────────────────┐
@@ -28,7 +28,7 @@ This file records how the system is built and why. It is updated as each part la
              └───────────────────────────────────────────────────┘
 ```
 
-**One backend for every client.** Genie does not get special powers: it calls the same `/mcp`
+**One backend for every client.** Genie does not get special powers: it calls the same MCP
 tools that the graders and external assistants use. So every safety rule is enforced once,
 in the service layer, and is tested once.
 

@@ -199,6 +199,9 @@ async function withInlineLimits<T>(
   }
 }
 
+/** Optional retry key: the same request_id for the same operation changes the cart only once. */
+export type Idempotency = { requestId?: string; operation: string };
+
 /**
  * Runs one cart change under one lock, in this order:
  *   1. lock the cart row,
@@ -208,9 +211,6 @@ async function withInlineLimits<T>(
  *   5. `change` computes the new lines, the whole new cart is validated, then written,
  *   6. the version goes up exactly once.
  */
-/** Optional retry key: the same request_id for the same operation changes the cart only once. */
-export type Idempotency = { requestId?: string; operation: string };
-
 export async function mutateCart(
   db: DB,
   userId: string,
