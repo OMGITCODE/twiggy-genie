@@ -142,3 +142,12 @@ describe("when the model makes up the user's words", () => {
     expect((await viewCart(db, u)).active_limits).toMatchObject({ max_total: 400, max_eta_minutes: 45 });
   });
 });
+
+it("preserves this turn's restrictions when the model clears again", async () => {
+  const u = await makeUser({ diet: "nonveg", city: "Bengaluru" });
+  await setCartLimits(db, u, { max_total: 150 });
+  gemini.replies = [calls("clear_cart", {}), says("I will look for vegetarian food.")];
+  await chat(u, "New order, veg pizza under ₹300, no peanuts, within 30 minutes");
+  const cart = await viewCart(db, u);
+  expect(cart.active_limits).toMatchObject({ diet: "veg", max_total: 300, max_eta_minutes: 30, blocked_allergens: ["peanut"] });
+});

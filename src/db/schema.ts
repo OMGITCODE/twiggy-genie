@@ -136,6 +136,8 @@ export const carts = pgTable(
       .references(() => users.id, { onDelete: "cascade" }),
     restaurantId: text("restaurant_id").references(() => restaurants.id),
     version: integer("version").notNull().default(0),
+    orderDiet: dietEnum("order_diet"),
+    maxItemPrice: integer("max_item_price"),
     maxTotal: integer("max_total"), // explicit spending cap (hard limit)
     extraAllergens: text("extra_allergens").array().notNull().default(sql`'{}'::text[]`),
     maxEtaMinutes: integer("max_eta_minutes"),

@@ -113,3 +113,25 @@ describe("Hinglish searches", () => {
     for (const r of results) expect(r.cuisine).toBe("Desserts");
   });
 });
+
+describe("temporary dietary search preferences", () => {
+  it("filters before ranking, without modifying the profile", async () => {
+    const u = await makeUser({ diet: "nonveg", city: "Bengaluru" });
+    for (const query of ["veg biryani", "vegetarian biryani"]) {
+      const result = await searchRestaurants(db, u, { query });
+      expect(result.applied_rules.diet).toBe("veg");
+      for (const r of result.results) for (const dish of r.top_dishes) expect(dish.veg_type).toBe("veg");
+    }
+    const jain = await searchRestaurants(db, u, { query: "Jain food" });
+    expect(jain.applied_rules.diet).toBe("jain");
+    expect(jain.results.length).toBeGreaterThan(0);
+    for (const r of jain.results) for (const dish of r.top_dishes) expect(dish.jain_friendly).toBe(true);
+    expect((await searchRestaurants(db, u, { query: "non-veg biryani" })).applied_rules.diet).toBe("nonveg");
+  });
+
+  it("never weakens the profile via the search filter", async () => {
+    const u = await makeUser({ diet: "jain", city: "Bengaluru" });
+    const res = await searchRestaurants(db, u, { diet: "nonveg", query: "veg" });
+    expect(res.applied_rules.diet).toBe("jain");
+  });
+});

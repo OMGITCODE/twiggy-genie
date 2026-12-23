@@ -4,7 +4,7 @@ const STOPWORDS = new Set([
   "a", "an", "the", "some", "something", "food", "please", "order", "me", "for", "from", "i", "want",
   "get", "and", "with", "of", "to", "my", "dish", "dishes", "restaurant",
   // Describing words are not names. "spicy" is turned into a spice filter by the search service.
-  "spicy", "cheap", "light", "nice", "good", "tasty", "best", "quick", "fast", "veg", "vegetarian", "jain",
+  "spicy", "cheap", "light", "nice", "good", "tasty", "best", "quick", "fast", "veg", "vegetarian", "jain", "eggetarian", "nonveg", "nonvegetarian", "non",
   "lunch", "dinner", "breakfast", "meal", "snack", "under", "below", "within", "minutes", "min",
   // Hinglish filler words: "kuch spicy chahiye, 250 ke andar" is about spice and price, not dish names.
   "kuch", "kuchh", "chahiye", "chaiye", "chahie", "ke", "ki", "ka", "ko", "andar", "tak", "mein", "aur", "wala", "wali",

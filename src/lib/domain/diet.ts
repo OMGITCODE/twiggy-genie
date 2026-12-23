@@ -107,3 +107,18 @@ export function mergeAllergens(profile: readonly string[], extra: readonly strin
   const all = new Set([...profile, ...extra]);
   return ALLERGENS.filter((a) => all.has(a));
 }
+
+/** Allowed dish sets are nested, from Jain through unrestricted. */
+export function stricterDiet(a: Diet, b?: Diet | null): Diet {
+  const order: Diet[] = ["jain", "veg", "eggetarian", "nonveg"];
+  return b && order.indexOf(b) < order.indexOf(a) ? b : a;
+}
+
+/** Read the diet before tokenization removes words such as “veg”. */
+export function requestedDiet(text: string): Diet | undefined {
+  const words = text.toLowerCase().replace(/\bnon[\s-]*(?:veg|vegetarian)\b/g, "")
+    .replace(/\b(?:not|no|isnt|isn't) (?:jain|veg|vegetarian|eggetarian)\b/g, "");
+  if (/\bjain\b/.test(words)) return "jain";
+  if (/\b(?:veg|vegetarian)\b/.test(words)) return "veg";
+  if (/\beggetarian\b/.test(words)) return "eggetarian";
+}

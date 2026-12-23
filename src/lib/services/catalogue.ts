@@ -10,9 +10,10 @@
  * and filter in TypeScript. That keeps the rules readable and testable.
  */
 import { eq, inArray } from "drizzle-orm";
+import type { Diet } from "@/db/schema";
 import type { DB } from "@/db/client";
 import { dishes, restaurants, type Dish, type Restaurant } from "@/db/schema";
-import { checkDishForUser } from "@/lib/domain/diet";
+import { checkDishForUser, requestedDiet, stricterDiet } from "@/lib/domain/diet";
 import { etaMinutes, haversineKm, travelMinutes } from "@/lib/domain/eta";
 import { sanitizeDescription } from "@/lib/domain/sanitize";
 import { matchScore, queryTokens, similarity, wantsSpicy } from "@/lib/domain/text";
@@ -23,6 +24,7 @@ export const RESTAURANTS_PER_PAGE = 5;
 export const DISHES_PER_RESTAURANT = 3;
 
 export type SearchParams = {
+  diet?: Diet;
   query?: string;
   cuisine?: string;
   max_price?: number;
@@ -87,12 +89,13 @@ const dishOrder = (a: DishView, b: DishView) => b.rating - a.rating || a.price -
 
 export async function searchRestaurants(db: DB, userId: string, params: SearchParams) {
   const ctx = await loadUserContext(db, userId);
+  ctx.restrictions.diet = stricterDiet(stricterDiet(ctx.restrictions.diet, params.diet), requestedDiet(params.query ?? ""));
   const { profile } = ctx;
   const user = { lat: profile.lat, lng: profile.lng };
   const { rs, byRestaurant } = await loadCity(db, profile.city);
 
   // Limits from the request can only tighten the limits stored on the cart.
-  const priceCap = lowerOf(params.max_price, ctx.limits.maxTotal);
+  const priceCap = lowerOf(params.max_price, lowerOf(ctx.limits.maxTotal, ctx.limits.maxItemPrice));
   const etaCap = lowerOf(params.max_eta_minutes, ctx.limits.maxEtaMinutes);
   const tokens = params.query ? queryTokens(params.query) : [];
   // "spicy" (or Hinglish "teekha") in the text means spice level 3 or more, unless the caller set a filter.
@@ -244,8 +247,9 @@ export function baseName(name: string): string {
   return name.replace(/\s*\((Regular|Large|Combo|Special)\)$/, "");
 }
 
-export async function getMenu(db: DB, userId: string, restaurantId: string, opts: { query?: string } = {}) {
+export async function getMenu(db: DB, userId: string, restaurantId: string, opts: { query?: string; diet?: Diet } = {}) {
   const ctx = await loadUserContext(db, userId);
+  ctx.restrictions.diet = stricterDiet(stricterDiet(ctx.restrictions.diet, opts.diet), requestedDiet(opts.query ?? ""));
   const user = { lat: ctx.profile.lat, lng: ctx.profile.lng };
   const [r] = await db.select().from(restaurants).where(eq(restaurants.id, restaurantId.trim().toUpperCase())).limit(1);
   if (!r) {
@@ -294,7 +298,7 @@ export async function getMenu(db: DB, userId: string, restaurantId: string, opts
       description: description.text,
       description_flagged: description.flagged,
     },
-    applied_rules: describeRules(ctx, ctx.limits.maxTotal, ctx.limits.maxEtaMinutes),
+    applied_rules: describeRules(ctx, lowerOf(ctx.limits.maxTotal, ctx.limits.maxItemPrice), ctx.limits.maxEtaMinutes),
     dishes: eligible,
     hidden_unsafe_dishes: blockedCounts,
     ...(blocked.length ? { blocked_matches: blocked } : {}),

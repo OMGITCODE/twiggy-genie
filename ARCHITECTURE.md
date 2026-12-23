@@ -40,7 +40,7 @@ in the service layer, and is tested once.
 | `profiles` | City, address, coordinates, diet, allergens, default budget. Edited only on the website. |
 | `auth_tokens` | Web sessions and MCP bearer tokens. Only a SHA-256 hash is stored. |
 | `restaurants`, `dishes` | Seeded from the dataset with the original ids (R001, D0001). |
-| `carts`, `cart_items` | One cart per user, one restaurant per cart, `version` counter, temporary limits. |
+| `carts`, `cart_items` | One cart per user, one restaurant per cart, `version` counter, temporary limits including `order_diet` and `max_item_price`. |
 | `cart_requests` | Retry keys: (user, request_id) primary key + operation. A repeated request changes nothing. |
 | `order_confirmations` | Created by `preview_order`. Bound to user, cart version, total and snapshot; holds the ₹2,000 challenge. |
 | `orders`, `order_items` | Order with planned status timestamps. Items copy name and price at purchase. |
@@ -74,7 +74,8 @@ used by search, menu, cart, preview and place order.
 | Restriction | Policy |
 |---|---|
 | Profile allergens | Cannot be removed through MCP (only on the website) |
-| Profile diet | Cannot be relaxed through MCP |
+| Profile diet | Intersect with the order diet and any temporary search or menu filter. Jain is the strictest option, followed by vegetarian, eggetarian and nonveg. The saved profile stays unchanged. |
+| Per-dish price | A cart's `max_item_price` applies to each unit. The separate `max_total` applies to the entire cart. Both appear in the typed preview. |
 | Extra allergens ("no peanuts today") | Added to the profile's list for this cart |
 | Profile default budget | Soft: a warning in the preview, one confirmation covers it |
 | Explicit spending cap ("under ₹300") | Hard: additions that break it are refused, cart kept as it was |
@@ -86,7 +87,7 @@ used by search, menu, cart, preview and place order.
 | "Suggest something else", "anything is fine", a yes to an alternative | Not a request to spend more: the cap stays |
 | Total above ₹2,000 | A second, separate confirmation (challenge) |
 | Order placed | Temporary limits reset |
-| `clear_cart` | Limits stay, or clearing would be a way around them. They reset only if the user asks to start over |
+| `clear_cart` | Limits stay, or clearing would be a way around them. An explicit restart clears old items and applies the new message's restrictions under a cart lock. Genie performs this before the model runs, so another clear in that turn preserves the limits. |
 
 ### ETA
 
