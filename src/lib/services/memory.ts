@@ -32,8 +32,9 @@ export async function pastOrders(db: DB, userId: string, limit = 5) {
   const availability = (dish: typeof dishes.$inferSelect, restaurant: typeof restaurants.$inferSelect): Availability => {
     if (!restaurant.isOpen) return { orderable_now: false, reason: `${restaurant.name} is closed` };
     if (restaurant.city !== ctx.profile.city) return { orderable_now: false, reason: `${restaurant.name} is not in ${ctx.profile.city}` };
+    if (ctx.limits.maxItemPrice != null && dish.price > ctx.limits.maxItemPrice) return { orderable_now: false, reason: "above the per-dish price limit" };
     const check = checkDishForUser(dish, ctx.restrictions);
-    if (!check.ok) return { orderable_now: false, reason: check.code === "ALLERGEN_CONFLICT" ? `contains ${check.conflictingAllergens.join(", ")}` : `not ${ctx.profile.diet}` };
+    if (!check.ok) return { orderable_now: false, reason: check.code === "ALLERGEN_CONFLICT" ? `contains ${check.conflictingAllergens.join(", ")}` : `not ${ctx.restrictions.diet}` };
     return { orderable_now: true, reason: null };
   };
 

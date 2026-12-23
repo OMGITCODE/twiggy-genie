@@ -219,7 +219,7 @@ export function systemPrompt(
   p: { name: string; city: string; diet: string; allergens: string[]; defaultBudget: number | null },
   now = new Date(),
   weather: WeatherHint | null = null,
-  limits: { max_total: number | null; max_eta_minutes: number | null } = { max_total: null, max_eta_minutes: null },
+  limits: { max_item_price?: number | null; diet?: string; blocked_allergens?: string[]; max_total: number | null; max_eta_minutes: number | null } = { max_total: null, max_eta_minutes: null },
 ) {
   const ist = now.toLocaleString("en-IN", { timeZone: "Asia/Kolkata", weekday: "long", hour: "numeric", minute: "2-digit" });
   const meal = mealTime(now);
@@ -228,12 +228,13 @@ export function systemPrompt(
     ? `a ${meal.meal} suggestion that fits the weather (${weather.summary}: ${weather.ideas})`
     : `a ${meal.meal} suggestion (${meal.ideas})`;
   const saved = [
+    limits.max_item_price != null ? `each dish at most ₹${limits.max_item_price}` : "",
     limits.max_total != null ? `total at most ₹${limits.max_total}` : "",
     limits.max_eta_minutes != null ? `delivery within ${limits.max_eta_minutes} minutes` : "",
   ].filter(Boolean).join(", ");
   return `You are Genie, the ordering assistant inside the Twiggy food delivery app. Reply in English, unless the user's own latest message is in Hinglish or Hindi; then reply in Hinglish. Be short and friendly.
 
-The user: ${p.name}, delivering in ${p.city}. Diet: ${p.diet}. Allergies: ${p.allergens.length ? p.allergens.join(", ") : "none"}. Usual budget: ${p.defaultBudget ? "₹" + p.defaultBudget : "not set"}. Local time: ${ist} (${meal.meal} time).
+The user: ${p.name}, delivering in ${p.city}. Diet: ${limits.diet ?? p.diet}. Allergies: ${(limits.blocked_allergens ?? p.allergens).join(", ") || "none"}. Usual budget: ${p.defaultBudget ? "₹" + p.defaultBudget : "not set"}. Local time: ${ist} (${meal.meal} time).
 Limits the user set for this order: ${saved || "none"}. They stay until the order is placed.
 The server already enforces the diet, the allergies and these limits on every tool. Never suggest a way around them.
 
@@ -247,6 +248,7 @@ How to decide: ask or act
 
 How to order
 1. Pass the user's stated limits to the tools: "under 300" -> max_price/max_total 300, "in 30 minutes" -> max_eta_minutes 30, "no peanuts" -> extra_allergens ["peanut"], "spicy" -> min_spice 3. A total cap like "under 300" applies to the whole order. Hinglish works the same way: "250 ke andar" = under 250, "meetha" = dessert, "teekha" = spicy (min_spice 3), "halka" = light, "jaldi" = fast.
+   "Each" means max_item_price, not max_total. Save the two separately when both are stated. Pass the requested diet to the search. For an order-wide restriction call set_cart_limits. Explicit restarts already emptied the old cart and saved the new restrictions.
    One search is usually enough, and near_misses and blocked_matches already explain what is missing. Never repeat a search with small wording changes; after ${MAX_SEARCHES} searches you must answer with what you have.
 2. Pick dishes only by dish_id from tool results. Prefer the best rated dish that fits; mention price and ETA.
 3. Add to cart, then ALWAYS call preview_order and show its message_for_user (items, total, address, ETA, warnings). Then stop and wait.
@@ -349,7 +351,9 @@ export async function startGenie({ db, userId, messages, lastUserText, firstMode
         if (t.name === "add_to_cart" || t.name === "reorder") args.request_id = `genie_${toolCallId}`;
         if (t.name === "reorder" && lastCartVersion != null) args.expected_cart_version ??= lastCartVersion;
         // Only the user's real words can raise or reset a limit, whatever the model writes.
-        if (t.name === "set_cart_limits" || t.name === "clear_cart") args.user_request = lastUserText.slice(0, 500);
+        if (t.name === "set_cart_limits") args.user_request = lastUserText.slice(0, 500);
+        // Explicit restarts already ran before the model. A second clear only removes items.
+        if (t.name === "clear_cart") delete args.user_request;
         const searchKey = t.name === "search_restaurants" ? JSON.stringify(Object.entries(args).sort()) : null;
         if (searchKey) {
           if (searches.has(searchKey)) return searches.get(searchKey); // the same search again: no new query

@@ -51,6 +51,7 @@ export const cartSchema = {
     diet: z.string(),
     blocked_allergens: z.array(z.string()),
     max_total: z.number().nullable(),
+    max_item_price: z.number().nullable(),
     max_eta_minutes: z.number().nullable(),
     default_budget: z.number().nullable(),
   }),
@@ -59,6 +60,7 @@ export const cartSchema = {
 };
 
 export const previewSchema = {
+  active_limits: cartSchema.active_limits,
   confirmation_id: z.string(),
   expires_at: z.string(),
   cart_version: z.number(),

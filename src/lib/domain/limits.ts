@@ -99,8 +99,29 @@ const RAISE_BUDGET = new RegExp(request(`${RAISE}(?: ${OWN})* ${BUDGET}`));
 // Splits "don't add peanuts | budget 300" without a comma, but not "don't set my budget 300".
 const BEFORE_BUDGET = new RegExp(String.raw`(?<!\b${RAISE}(?: ${OWN})*) (?=budget (?:(?:is|of|hai) )?\d)`);
 
-export function budgetFromText(text: string): BudgetWords {
+/** Keep the order total separate from “₹200 each” or “no item above ₹200”. */
+function separatePrices(text: string) {
+  const prices: number[] = [];
+  const collect = (_match: string, amount: string) => {
+    if (Number(amount) > 0) prices.push(Number(amount));
+    return ", ";
+  };
+  const rest = clean(text)
+    .replace(/\b(?:no (?:dish|item|plate) (?:over|above|more than)|(?:per (?:dish|item|plate|person)|each) (?:under|max|at most)) (\d{1,6})\b/g, collect)
+    .replace(/\b(?:(?:no more than|up to|less than|under|below|max|at most) )?(\d{1,6})(?: rupees| rs)? (?:each|apiece|per (?:dish|item|plate|piece|person|head))\b/g, collect)
+    .replace(/\b(?:total|overall)(?: of| is| at|:)? (\d{2,6})\b/g, "budget $1")
+    .replace(/\b(\d{2,6}) (?:total|overall)\b/g, "budget $1");
+  return { rest, unit: prices.length ? Math.min(...prices) : undefined };
+}
+
+export function itemCapFromText(text: string) {
   const t = clean(text);
+  if (HYPOTHETICAL.test(t) || /\b(?:remove|ignore|drop|forget|dont set|do not set)\b/.test(t)) return undefined;
+  return separatePrices(text).unit;
+}
+
+export function budgetFromText(text: string): BudgetWords {
+  const { rest: t } = separatePrices(text);
   if (!t || HYPOTHETICAL.test(t) || PER_DISH.test(t)) return null;
   const parts = partsOf(t);
   const requests = NEGATED.test(t) ? [] : parts.filter((p) => !NOT_ASKING.test(p));
@@ -141,7 +162,8 @@ export function asksToRelaxEta(userRequest: string | undefined, next: number | n
 /** "start over", "new order": the user drops the old request, its limits included. "Clear the cart" alone does not. */
 export function asksToStartOver(userRequest: string | undefined): boolean {
   const t = clean(userRequest ?? "");
-  const starts = /\b(start (over|again|afresh|fresh)|(new|fresh) order|naya order|phir se shuru)\b/;
+  if (t.includes("?")) return false;
+  const starts = /^(?:(?:please|lets|ok|okay|yes|now|i want|start|place|a|an|another|can we) )*(?:start (?:over|again|afresh|fresh)|(?:new|fresh) order|naya order|phir se shuru)\b/;
   if (HYPOTHETICAL.test(t) || NEGATED.test(t)) return false;
   return partsOf(t).some((p) => starts.test(p) && !NOT_ASKING.test(p) && !/\bno (?:new|fresh|naya)\b/.test(p));
 }

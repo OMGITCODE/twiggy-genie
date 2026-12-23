@@ -294,3 +294,16 @@ describe("order lifecycle", () => {
     expect(await code(placeOrder(db, u, { confirmation_id: p.confirmation_id }))).toBe("CART_CHANGED");
   });
 });
+
+it("checks the merged quantity before writing a replacement", async () => {
+  const user = await makeUser({ diet: "nonveg", city: "Bengaluru" });
+  const a = pick("Bengaluru", () => true);
+  const b = pick("Bengaluru", (d) => d.restaurant_id === a.restaurant_id && d.id !== a.id);
+  await addToCart(db, user, { dish_id: a.id, quantity: 2 });
+  const before = await addToCart(db, user, { dish_id: b.id, quantity: 49 });
+  const swap = { old_dish_id: a.id, new_dish_id: b.id };
+  expect(await code(replaceCartItem(db, user, swap))).toBe("VALIDATION_ERROR");
+  expect(await viewCart(db, user)).toMatchObject({ items: before.items, cart_version: before.cart_version });
+  const after = await replaceCartItem(db, user, { ...swap, quantity: 1 });
+  expect(after.items).toMatchObject([{ dish_id: b.id, quantity: 50 }]);
+});
