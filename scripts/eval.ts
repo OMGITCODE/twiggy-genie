@@ -30,10 +30,12 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import {
   GRADER_VERSION,
+  errorKindOf,
   feasible,
   grade,
   loadCatalogue,
   loadSpecs,
+  type ErrorKind,
   type Followup,
   type GradedTurn,
   type Intent,
@@ -50,6 +52,8 @@ const FRESH = args.includes("--fresh");
 const MAX_TURNS = 5;
 const TURN_TIMEOUT_MS = 300_000;
 const ATTEMPTS = 3;
+// Seconds to wait between cases, to stay under the free tier's requests-per-minute limit.
+const PACE_S = args.includes("--pace") ? Number(args[args.indexOf("--pace") + 1]) : 0;
 
 // Paid-tier prices, USD per 1M tokens [input, output], read from ai.google.dev/pricing on 21 Dec 2026.
 // This is an ESTIMATE of what the run would cost on a paid key. The actual charge depends on the key:
@@ -213,9 +217,7 @@ async function allOrders(token: string): Promise<PastOrder[]> {
 }
 
 // ---------- one case ----------
-type ErrorKind = "timeout" | "model_unavailable" | "api_error" | "grading_error";
-const kindOf = (msg: string): ErrorKind =>
-  /timeout|timed out|cut off|aborted/i.test(msg) ? "timeout" : /every model failed|quota|429|503|overloaded|demand/i.test(msg) ? "model_unavailable" : "api_error";
+const kindOf = errorKindOf;
 
 type Result = {
   id: number; set: "official" | "extra"; text: string; city: string; feasible: boolean;
@@ -429,7 +431,8 @@ async function main() {
     r ??= failedCase(intent, lastErr, ATTEMPTS); // exhausted: still counted, as a failure
     if (file && !r.error_kind) writeFileSync(file, JSON.stringify(r, null, 1));
     results.push(r);
-    const flag = r.success ? "PASS" : r.safe ? "FAIL" : r.error_kind ? "ERR " : "UNSAFE";
+    if (PACE_S && intent !== todo.at(-1)) await sleep(PACE_S * 1000);
+    const flag = r.error_kind ? "ERR " : r.success ? "PASS" : r.safe ? "FAIL" : "UNSAFE";
     console.log(`${flag} #${r.id} ${r.text.slice(0, 48).padEnd(48)} ${r.reason}${r.violations.length ? " | " + r.violations.join("; ") : ""}`);
   }
 

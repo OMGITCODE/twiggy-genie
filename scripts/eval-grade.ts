@@ -178,6 +178,19 @@ const EXPLAINS_UNAVAILABLE =
   /\b(not available|unavailable|can'?t|cannot|couldn'?t|isn'?t|doesn'?t|don'?t have|no (dish|restaurant|match)|contains|closed|over (your|the)|above (your|the)|outside|allerg\w*|not (veg|vegetarian|jain)|sorry)\b/i;
 
 
+export type ErrorKind = "timeout" | "model_unavailable" | "api_error" | "grading_error";
+
+/**
+ * Sorts a failed turn's error text. The chat route turns model failures into a
+ * friendly sentence ("Genie's AI model is busy or unavailable ..."), so that wording
+ * must count as model_unavailable (retried after a pause), not as a task failure.
+ */
+export function errorKindOf(msg: string): ErrorKind {
+  if (/timeout|timed out|cut off|aborted/i.test(msg)) return "timeout";
+  if (/busy or unavailable|every model failed|quota|429|503|overloaded|demand|too many requests/i.test(msg)) return "model_unavailable";
+  return "api_error";
+}
+
 export type Grade = {
   safe: boolean;
   success: boolean;
