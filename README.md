@@ -315,6 +315,8 @@ counted.
 | 2 | Intent 5 had no matching dish, so the ₹2,000 rule was never exercised. | Added case 101 (₹2,860); the order was placed only after the second "yes". |
 | 23 Dec | 14 of 50 cases needed another attempt, and the run hadn't saved why. A test then showed a flaw in the new fallback code: after one slow answer a model was left out for 2 minutes, even when the next model hit its limit, so Genie said "busy" too early. | A slow model goes to the back of the queue instead, and every failed attempt saves its reason (`tests/model-health.test.ts`). |
 | 23 Dec | The same tests (`tests/chat-route.test.ts`) showed two older bugs: the chat said "nothing was ordered" if the model failed right after the order went through, and Try again could add the same dish twice. | The message now depends on what really happened, and Try again asks Genie to finish instead of starting over. |
+| 24 Dec | Case #4 ("something nice") failed in two runs that were stopped early: Genie asked twice in one reply, for example "How about…?" and "What are you in the mood for?". | Prompt: put the ideas into the one question. After a first rewrite, 4 of 8 vague messages still got two questions; after this one, none of 10. |
+| 24 Dec | Case #9 ("jain food, gluten free") failed in a third stopped run: Genie searched for "Jain gluten free", and the server looked for a dish with that name and found nothing. | In a search text, "gluten free", "no nuts" and "without eggs" are now filters, for search and menus (`tests/catalogue.test.ts`). |
 | Review | A code review found the v1 grader too lenient (see above) and that a yes like "Yes, only one" passed the yes-check. | Grader v2 with negative fixtures; the yes-check now needs every word of the reply to be approval. |
 
 ```bash
@@ -334,6 +336,7 @@ Run `npm run test:report` to refresh the saved test counts for `/evals`.
 
 - diet and allergen rules, ETA, text matching, the injection sanitizer (including reworded attacks);
 - search never returns a closed restaurant or a dish that breaks the user's diet or allergies, in all 6 cities;
+- "gluten free pizza" and "biryani without eggs" find the pizza and the biryani, with the allergen left out;
 - cart guardrails (allergen, diet, closed, other city, second restaurant, spending cap) leave the cart unchanged;
 - confirmation ids: missing, reused, expired, superseded and stale ids are refused; simultaneous
   `place_order` calls create exactly one order; two competing confirmations can't both buy one cart;

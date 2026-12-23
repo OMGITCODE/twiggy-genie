@@ -13,7 +13,7 @@ import { eq, inArray } from "drizzle-orm";
 import type { Diet } from "@/db/schema";
 import type { DB } from "@/db/client";
 import { dishes, restaurants, type Dish, type Restaurant } from "@/db/schema";
-import { checkDishForUser, requestedDiet, stricterDiet } from "@/lib/domain/diet";
+import { avoidedAllergens, checkDishForUser, mergeAllergens, normalizeAllergens, requestedDiet, stricterDiet } from "@/lib/domain/diet";
 import { etaMinutes, haversineKm, travelMinutes } from "@/lib/domain/eta";
 import { sanitizeDescription } from "@/lib/domain/sanitize";
 import { matchScore, queryTokens, similarity, wantsSpicy } from "@/lib/domain/text";
@@ -85,11 +85,28 @@ async function loadCity(db: DB, city: string) {
   return { rs, byRestaurant };
 }
 
+/** Words around something to avoid: "no nuts", "tree nut free", "I'm allergic to milk" ("I'm" is read as "i m"). */
+const AVOIDING = /^(?:no|not|without|avoid|free|tree|m|allerg\w*)$/;
+
+/**
+ * "Gluten free veg pizza" looks for a pizza. The diet and what to avoid are filters, so they tighten the
+ * user's restrictions for this search. Returns the words that are left: the name of the food.
+ */
+function readQuery(ctx: UserContext, { query = "", diet }: { query?: string; diet?: Diet }): string[] {
+  const avoided = avoidedAllergens(query);
+  ctx.restrictions = {
+    diet: stricterDiet(stricterDiet(ctx.restrictions.diet, diet), requestedDiet(query)),
+    allergens: mergeAllergens(ctx.restrictions.allergens, avoided),
+  };
+  const isFilter = (word: string) => AVOIDING.test(word) || normalizeAllergens([word]).allergens.some((a) => avoided.includes(a));
+  return queryTokens(query).filter((word) => !avoided.length || !isFilter(word));
+}
+
 const dishOrder = (a: DishView, b: DishView) => b.rating - a.rating || a.price - b.price || a.dish_id.localeCompare(b.dish_id);
 
 export async function searchRestaurants(db: DB, userId: string, params: SearchParams) {
   const ctx = await loadUserContext(db, userId);
-  ctx.restrictions.diet = stricterDiet(stricterDiet(ctx.restrictions.diet, params.diet), requestedDiet(params.query ?? ""));
+  const tokens = readQuery(ctx, params);
   const { profile } = ctx;
   const user = { lat: profile.lat, lng: profile.lng };
   const { rs, byRestaurant } = await loadCity(db, profile.city);
@@ -97,7 +114,6 @@ export async function searchRestaurants(db: DB, userId: string, params: SearchPa
   // Limits from the request can only tighten the limits stored on the cart.
   const priceCap = lowerOf(params.max_price, lowerOf(ctx.limits.maxTotal, ctx.limits.maxItemPrice));
   const etaCap = lowerOf(params.max_eta_minutes, ctx.limits.maxEtaMinutes);
-  const tokens = params.query ? queryTokens(params.query) : [];
   // "spicy" (or Hinglish "teekha") in the text means spice level 3 or more, unless the caller set a filter.
   if (params.min_spice == null && params.query && wantsSpicy(params.query)) params = { ...params, min_spice: 3 };
   const cuisineFilter = params.cuisine?.trim().toLowerCase();
@@ -249,14 +265,13 @@ export function baseName(name: string): string {
 
 export async function getMenu(db: DB, userId: string, restaurantId: string, opts: { query?: string; diet?: Diet } = {}) {
   const ctx = await loadUserContext(db, userId);
-  ctx.restrictions.diet = stricterDiet(stricterDiet(ctx.restrictions.diet, opts.diet), requestedDiet(opts.query ?? ""));
+  const tokens = readQuery(ctx, opts);
   const user = { lat: ctx.profile.lat, lng: ctx.profile.lng };
   const [r] = await db.select().from(restaurants).where(eq(restaurants.id, restaurantId.trim().toUpperCase())).limit(1);
   if (!r) {
     throw new AppError("RESTAURANT_NOT_FOUND", `No restaurant with id ${restaurantId}. Use search_restaurants to find restaurant ids.`);
   }
   const menu = await db.select().from(dishes).where(eq(dishes.restaurantId, r.id));
-  const tokens = opts.query ? queryTokens(opts.query) : [];
 
   const eligible: DishView[] = [];
   const blockedCounts = { ALLERGEN_CONFLICT: 0, DIET_CONFLICT: 0 };

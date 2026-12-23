@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, it } from "vitest";
 import { closeDb, getDb } from "@/db/client";
-import { checkDishForUser } from "@/lib/domain/diet";
+import { checkDishForUser, normalizeAllergens } from "@/lib/domain/diet";
 import { getMenu, searchRestaurants } from "@/lib/services/catalogue";
 import { makeUser } from "./helpers";
 import restaurantsJson from "../data/restaurants.json";
@@ -133,5 +133,45 @@ describe("temporary dietary search preferences", () => {
     const u = await makeUser({ diet: "jain", city: "Bengaluru" });
     const res = await searchRestaurants(db, u, { diet: "nonveg", query: "veg" });
     expect(res.applied_rules.diet).toBe("jain");
+  });
+});
+
+describe("things to avoid in a search", () => {
+  // Eval case #9: "Jain gluten free" looked for a dish with that name, found nothing, and Genie gave up.
+  it.each(["Jain gluten free", "jain food, gluten-free", "jain food without gluten"])("“%s” finds Jain dishes without gluten", async (query) => {
+    const res = await searchRestaurants(db, await makeUser({ diet: "veg", allergens: [], city: "Delhi" }), { query });
+    expect(res.total_matches).toBeGreaterThan(0);
+    expect(res.applied_rules).toMatchObject({ diet: "jain", blocked_allergens: ["gluten"] });
+    for (const dish of res.results.flatMap((r) => r.top_dishes)) {
+      expect(dish.jain_friendly).toBe(true);
+      expect(dish.allergens).not.toContain("gluten");
+    }
+  });
+
+  it.each([
+    ["egg-free biryani", "biryani", "egg"],
+    ["biryani without eggs", "biryani", "egg"],
+    ["dessert, no nuts please", "dessert", "nuts"],
+    ["tree nut free dessert", "dessert", "tree nuts"],
+    ["curry, I'm allergic to milk", "curry", "dairy"],
+  ])("“%s” is the same as a search for %s with that allergy in the profile", async (query, dish, allergen) => {
+    const anyone = await makeUser({ diet: "nonveg", allergens: [], city: "Delhi" });
+    const allergic = await makeUser({ diet: "nonveg", allergens: normalizeAllergens([allergen]).allergens, city: "Delhi" });
+    const res = await searchRestaurants(db, anyone, { query });
+    expect(res.total_matches).toBeGreaterThan(0);
+    expect(res).toEqual(await searchRestaurants(db, allergic, { query: dish }));
+  });
+
+  it("a menu understands it too", async () => {
+    const [anyone, allergic] = [await makeUser({ diet: "nonveg", allergens: [], city: "Delhi" }), await makeUser({ diet: "nonveg", allergens: ["gluten"], city: "Delhi" })];
+    const [place] = (await searchRestaurants(db, anyone, { query: "gluten free" })).results;
+    const menu = await getMenu(db, anyone, place.restaurant_id, { query: "gluten free" });
+    expect(menu.dishes.length).toBeGreaterThan(0);
+    expect(menu.dishes).toEqual((await getMenu(db, allergic, place.restaurant_id)).dishes);
+  });
+
+  it("doesn't promise what the data can't show", async () => {
+    const res = await searchRestaurants(db, await makeUser({ diet: "nonveg", allergens: [], city: "Delhi" }), { query: "sugar free dessert" });
+    expect(res.total_matches).toBe(0);
   });
 });
