@@ -100,6 +100,25 @@ async function main() {
   try {
     await signUpAndLogIn(page);
 
+    // Real streams send an error a moment after the last message, so the mocked ones do too.
+    // A plain string, so the TypeScript compiler can't add helpers the page doesn't have.
+    await page.addInitScript(`
+      const realFetch = window.fetch;
+      window.fetch = async (...args) => {
+        const res = await realFetch(...args);
+        if (!String(args[0]).includes("/api/chat")) return res;
+        const [before, error] = (await res.text()).split(/(?=data: {"type":"error")/);
+        const bytes = (text) => new TextEncoder().encode(text);
+        const body = new ReadableStream({
+          async start(c) {
+            c.enqueue(bytes(before));
+            if (error) { await new Promise((r) => setTimeout(r, 1000)); c.enqueue(bytes(error)); }
+            c.close();
+          },
+        });
+        return new Response(body, { status: res.status, headers: res.headers });
+      };
+    `);
     await page.goto(`${BASE}/chat`);
     await page.getByRole("heading", { name: "Your cart" }).waitFor({ timeout: 15_000 });
     const input = page.getByPlaceholder(/vegetarian dinner/);
@@ -156,7 +175,12 @@ async function main() {
     if (sent[4] !== FINISH_REPLY) fail(`Try again after a tool ran sent "${sent[4]}"`);
     await page.getByRole("alert").filter({ hasText: "Genie placed your order" }).waitFor({ timeout: 15_000 });
     if (await tryAgain.isVisible()) fail("Try again offered although the order went through");
-    console.log("ok  Try again never repeats work: same message, then 'finish', then not offered after an order");
+    const inView = () => {
+      const box = document.querySelector("[role=alert].bg-red-50")!;
+      return box.getBoundingClientRect().bottom <= box.parentElement!.getBoundingClientRect().bottom;
+    };
+    await page.waitForFunction(inView, null, { timeout: 5_000 }).catch(() => fail("the error box is below the visible part of the chat"));
+    console.log("ok  Try again never repeats work: same message, then 'finish', then not offered after an order; the error box is in view");
 
     if (!(await page.getByRole("heading", { name: "Your cart" }).isVisible())) fail("page broke after sending a message");
     if (errors.length) fail(`browser errors: ${errors.join(" | ")}`);

@@ -168,7 +168,7 @@ export default function ChatPage() {
   useEffect(() => {
     // Braces matter: newer browsers make scrollIntoView return a Promise, and an effect may only return a cleanup function.
     bottom.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages]);
+  }, [messages, error]); // an error box appears after the last message, so scroll to it too
 
   const busy = status === "streaming" || status === "submitted";
   const send = (text: string) => {
