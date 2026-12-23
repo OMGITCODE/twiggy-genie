@@ -38,9 +38,10 @@ describe("eval dashboard data", () => {
     expect(r.sets[0]).toMatchObject({ safe: "1/2", errors: "timeout: 1", latency: "2.0s / 1.5s / 4.0s", retried: 1, modelFailures: "m 429: 2, n 504: 1" });
   });
 
-  it("shows how many cases of the older runs needed another attempt, and that the reason wasn't saved", () => {
-    const run = (day: string) => loadReports().find((r) => r.ranAt.startsWith(day) && r.grader === 2)!.sets.find((x) => x.label === "All")!;
-    expect(run("2026-12-23")).toMatchObject({ retried: 14, modelFailures: null });
+  it("shows how many cases needed another attempt, and why, or that an older run didn't save why", () => {
+    const run = (startOfRanAt: string) => loadReports().find((r) => r.ranAt.startsWith(startOfRanAt) && r.grader === 2)!.sets.find((x) => x.label === "All")!;
+    expect(run("2026-12-23T12:12")).toMatchObject({ retried: 2, modelFailures: expect.stringContaining("gemini-3.1-flash-lite 504: 12") });
+    expect(run("2026-12-23T08:22")).toMatchObject({ retried: 14, modelFailures: null });
     expect(run("2026-12-22")).toMatchObject({ retried: 3, modelFailures: null });
   });
 });
