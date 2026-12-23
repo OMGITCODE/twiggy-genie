@@ -291,8 +291,12 @@ type RunInfo = { base_url: string; commit: string; genie_model: string; genie_fa
 async function runInfo(): Promise<RunInfo> {
   try {
     const h = (await (await fetch(`${BASE}/api/health`)).json()) as Partial<RunInfo>;
-    return { base_url: BASE, commit: h.commit ?? "unknown", genie_model: MODEL ?? h.genie_model ?? "unknown", genie_fallback_models: h.genie_fallback_models ?? [] };
-  } catch {
+    const order = [h.genie_model ?? "unknown", ...(h.genie_fallback_models ?? [])];
+    if (MODEL && !order.includes(MODEL)) throw new Error(`--model ${MODEL} is not configured on ${BASE}`);
+    const first = MODEL ?? order[0];
+    return { base_url: BASE, commit: h.commit ?? "unknown", genie_model: first, genie_fallback_models: order.filter((m) => m !== first) };
+  } catch (err) {
+    if (MODEL) throw err;
     return { base_url: BASE, commit: "unknown", genie_model: "unknown", genie_fallback_models: [] };
   }
 }
@@ -454,8 +458,8 @@ async function main() {
   if (extra.length) summary["Our harder cases"] = summarize(extra, info.genie_model);
   summary["All"] = summarize(results, info.genie_model);
   const report = { run, summary, results };
-  // A partial run (--only, --model) is a check, not the published result.
-  const out = ONLY || MODEL ? "evals/.cache/partial" : "evals/results/latest";
+  // A partial run (--only) is a check, not the published result.
+  const out = ONLY ? `evals/.cache/partial${MODEL ? `-${MODEL}` : ""}` : "evals/results/latest";
   writeFileSync(`${out}.json`, JSON.stringify(report, null, 1));
 
   const md = [

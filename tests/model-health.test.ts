@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { GENIE_MODEL, modelOrder } from "@/lib/genie/agent";
+import { GENIE_MODEL, firstAnswer, modelOrder, type ModelUse } from "@/lib/genie/agent";
 import { availableModels, clearModelHealth, markFailed, msToQuotaReset, restMs } from "@/lib/genie/model-health";
 
 const now = Date.UTC(2026, 11, 23, 7, 30); // 1:00 PM IST, 30 minutes before the reset
@@ -34,5 +34,34 @@ describe("skipping models that can't answer", () => {
     expect(all[0]).toBe(GENIE_MODEL);
     expect(modelOrder(all[1])).toEqual([all[1], all[0], ...all.slice(2)]);
     expect(modelOrder("some-expensive-model")).toEqual(all);
+  });
+});
+
+describe("when every model is busy", () => {
+  const busy = (retry: string) => Object.assign(new Error("quota"), { statusCode: 429, responseBody: `{"retryDelay":"${retry}"}` });
+  /** Fails each model `failures` times, then answers. */
+  const run = async (failures: number, error: () => Error) => {
+    const used: ModelUse = { id: "", skipped: [] };
+    const waits: number[] = [];
+    let calls = 0;
+    const answer = firstAnswer(["a", "b"], async (id) => { if (calls++ < failures) throw error(); return id; }, used, async (ms) => { waits.push(ms); clearModelHealth(); });
+    return { answer: await answer.catch((e: Error) => e.message), waits, used };
+  };
+  it("waits for a short per-minute limit and then answers", async () => {
+    const r = await run(2, () => busy("8s"));
+    expect(r.answer).toBe("a");
+    expect(r.waits).toHaveLength(1);
+    expect(r.waits[0]).toBeLessThanOrEqual(8_250);
+  });
+  it("gives up after two waits", async () => {
+    const r = await run(99, () => busy("8s"));
+    expect(r.answer).toMatch(/every model failed/);
+    expect(r.waits).toHaveLength(2);
+  });
+  it("doesn't wait for a long limit, an outage or a bad request", async () => {
+    expect((await run(99, () => busy("50s"))).waits).toEqual([]);
+    expect((await run(99, () => Object.assign(new Error("down"), { statusCode: 503 }))).waits).toEqual([]);
+    const bad = await run(99, () => Object.assign(new Error("bad request"), { statusCode: 400 }));
+    expect(bad).toMatchObject({ answer: "bad request", waits: [] });
   });
 });

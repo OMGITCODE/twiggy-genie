@@ -23,14 +23,14 @@ import { getProfile } from "@/lib/services/users";
 import { fetchCityWeather, weatherSuggestion, type WeatherHint } from "@/lib/domain/weather";
 import { buildMcpServer } from "@/mcp/server";
 import { isClearYes } from "./consent";
-import { availableModels, markFailed } from "./model-health";
+import { availableModels, markFailed, msUntilAvailable } from "./model-health";
 
-export const GENIE_MODEL = process.env.GENIE_MODEL ?? "gemini-3.5-flash-lite";
+export const GENIE_MODEL = process.env.GENIE_MODEL ?? "gemini-3.1-flash-lite";
 export const MAX_STEPS = 10;
 /** Different searches allowed per turn. After that Genie must answer with what it found. */
 export const MAX_SEARCHES = 4;
 /** Tried in order when the main model is busy (503), rate limited (429) or failing (5xx). */
-export const FALLBACK_MODELS = (process.env.GENIE_FALLBACK_MODELS ?? "gemini-3.1-flash-lite,gemini-3.6-flash,gemini-3.8-flash")
+export const FALLBACK_MODELS = (process.env.GENIE_FALLBACK_MODELS ?? "gemini-3.5-flash-lite,gemini-3.6-flash,gemini-3.8-flash")
   .split(",")
   .map((m) => m.trim())
   .filter((m) => m && m !== GENIE_MODEL);
@@ -120,32 +120,60 @@ export function modelOrder(first?: string | null): string[] {
   return first && all.includes(first) ? [first, ...all.filter((m) => m !== first)] : all;
 }
 
+/** A short wait beats an "AI is busy" message; a long one doesn't. */
+const MAX_WAIT_MS = 30_000;
+const MAX_WAITS = 2;
+
+/**
+ * Tries the models in order until one answers. If all of them are only out of
+ * their per-MINUTE quota, waits for the first to come back and tries again.
+ */
+export async function firstAnswer<T>(
+  order: string[],
+  call: (id: string) => Promise<T>,
+  used: ModelUse,
+  sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms)),
+): Promise<T> {
+  let last: unknown;
+  const tried: string[] = [];
+  for (let round = 0; round <= MAX_WAITS; round++) {
+    for (const id of availableModels(order)) {
+      if (last !== undefined && !isBusy(last)) break;
+      try {
+        used.id = id;
+        return await call(id);
+      } catch (e) {
+        const status = (e as { statusCode?: number }).statusCode;
+        tried.push(`${id}: ${status ?? ""} ${(e as Error).message?.slice(0, 80)}`);
+        if (!used.skipped.includes(`${id} ${status ?? "?"}`)) used.skipped.push(`${id} ${status ?? "?"}`);
+        console.warn(`[genie] ${tried.at(-1)}`);
+        markFailed(id, e);
+        last = e;
+      }
+    }
+    const wait = msUntilAvailable(order);
+    if (!isBusy(last) || wait > MAX_WAIT_MS || round === MAX_WAITS) break;
+    await sleep(wait + 250);
+  }
+  if (tried.length > 1) throw Object.assign(new Error(`every model failed. ${tried.join(" | ")}`), { statusCode: (last as { statusCode?: number }).statusCode });
+  throw last;
+}
+
 export function genieModel(used: ModelUse, first?: string | null) {
   return wrapLanguageModel({
     model: google(GENIE_MODEL),
     middleware: {
       specificationVersion: "v4",
-      wrapStream: async ({ params }) => {
-        let last: unknown;
-        const tried: string[] = [];
-        for (const id of availableModels(modelOrder(first))) {
-          if (last !== undefined && !isBusy(last)) break;
-          try {
-            used.id = id;
+      wrapStream: ({ params }) =>
+        firstAnswer(
+          modelOrder(first),
+          (id) => {
+            params.abortSignal?.throwIfAborted(); // the user left while we waited
             const p = id.startsWith("gemini-2") ? withoutThinkingLevel(params) : params;
-            return await startWithDeadline((signal) => google(id).doStream({ ...p, abortSignal: signal }), params.abortSignal);
-          } catch (e) {
-            const status = (e as { statusCode?: number }).statusCode;
-            tried.push(`${id}: ${status ?? ""} ${(e as Error).message?.slice(0, 80)}`);
-            if (!used.skipped.includes(`${id} ${status ?? "?"}`)) used.skipped.push(`${id} ${status ?? "?"}`);
-            console.warn(`[genie] ${tried.at(-1)}`);
-            markFailed(id, e);
-            last = e;
-          }
-        }
-        if (tried.length > 1) throw Object.assign(new Error(`every model failed. ${tried.join(" | ")}`), { statusCode: (last as { statusCode?: number }).statusCode });
-        throw last;
-      },
+            return startWithDeadline((signal) => google(id).doStream({ ...p, abortSignal: signal }), params.abortSignal);
+          },
+          used,
+        ),
     },
   });
 }

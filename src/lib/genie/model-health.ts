@@ -42,6 +42,11 @@ export function availableModels(models: string[], now = Date.now()): string[] {
   return up.length ? up : models;
 }
 
+/** With every model resting: how long until the first one is back (0 = one is available now). */
+export function msUntilAvailable(models: string[], now = Date.now()): number {
+  return Math.max(0, Math.min(...models.map((m) => (restingUntil.get(m) ?? 0) - now)));
+}
+
 /** Only for tests. */
 export function clearModelHealth() {
   restingUntil.clear();

@@ -233,12 +233,13 @@ browser /chat --(useChat, streamed)--> /api/chat --> streamText (Gemini)
 - **Buttons are just text.** The chat page's confirmation card has Confirm, Edit and Cancel. Confirm
   sends "Yes, place the order", which goes through the same check as typed text. Only the newest
   preview has live buttons, and internal ids are not shown.
-- **Model fallback.** `GENIE_MODEL` (default `gemini-3.5-flash-lite`) first, then `GENIE_FALLBACK_MODELS`
-  (`gemini-3.1-flash-lite`, `gemini-3.6-flash`, `gemini-3.8-flash`). A model is skipped when it
+- **Model fallback.** `GENIE_MODEL` (default `gemini-3.1-flash-lite`) first, then `GENIE_FALLBACK_MODELS`
+  (`gemini-3.5-flash-lite`, `gemini-3.6-flash`, `gemini-3.8-flash`). A model is skipped when it
   returns 429/5xx or produces no output within 10s, and `src/lib/genie/model-health.ts` remembers it (in
   memory, per server instance) so the next step doesn't wait for it again: until midnight in California
   for a used-up daily quota, as long as Google asks for a per-minute limit, 2 minutes for a failure.
-  Genie may also run at most 4 different searches per turn. The answering model and any skipped models are sent
+  If every model is only out of its per-minute quota, Genie waits up to 30s (twice at most) instead of
+  failing. It may also run at most 4 different searches per turn. The answering model and any skipped models are sent
   in each reply's metadata, and the evals report them. If every model fails, the chat shows "Genie's AI
   model is busy or unavailable right now. Nothing was ordered, and your cart is saved." with Try again.
 
