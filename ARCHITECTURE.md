@@ -234,14 +234,28 @@ browser /chat --(useChat, streamed)--> /api/chat --> streamText (Gemini)
   sends "Yes, place the order", which goes through the same check as typed text. Only the newest
   preview has live buttons, and internal ids are not shown.
 - **Model fallback.** `GENIE_MODEL` (default `gemini-3.1-flash-lite`) first, then `GENIE_FALLBACK_MODELS`
-  (`gemini-3.5-flash-lite`, `gemini-3.6-flash`, `gemini-3.8-flash`). A model is skipped when it
-  returns 429/5xx or produces no output within 10s, and `src/lib/genie/model-health.ts` remembers it (in
-  memory, per server instance) so the next step doesn't wait for it again: until midnight in California
-  for a used-up daily quota, as long as Google asks for a per-minute limit, 2 minutes for a failure.
-  If every model is only out of its per-minute quota, Genie waits up to 30s (twice at most) instead of
-  failing. It may also run at most 4 different searches per turn. The answering model and any skipped models are sent
-  in each reply's metadata, and the evals report them. If every model fails, the chat shows "Genie's AI
-  model is busy or unavailable right now. Nothing was ordered, and your cart is saved." with Try again.
+  (`gemini-3.5-flash-lite`, `gemini-3.6-flash`, `gemini-3.8-flash`). The next one is asked when a model
+  returns 429/5xx or produces no output within 10s. `src/lib/genie/model-health.ts` remembers the failure
+  (in memory, per server instance), so the next step doesn't run into it again:
+
+  | What happened | What Genie does with that model |
+  |---|---|
+  | 429, daily quota used up | Leaves it out until midnight in California, when the quota resets |
+  | 429, per-minute limit | Leaves it out for as long as Google asks |
+  | 5xx, or silent for 10s | Asks it last for 2 minutes |
+
+  The first two times come from Google. The 2 minutes are only our guess, so that model is still asked
+  before Genie gives up. If every model is only out of its per-minute quota, Genie waits up to 30s (twice
+  at most). It may also run at most 4 different searches per turn. The answering model and every model
+  failure are sent in the reply's metadata, and the evals save them.
+- **When a reply breaks off.** What the tools already did is real, so the chat must not deny it or repeat
+  it (`tests/chat-route.test.ts`):
+  - nothing had happened yet: "Genie's AI model is busy or unavailable right now. Nothing was ordered, and
+    your cart is saved." Try again sends the same message;
+  - a tool had run (a dish is in the cart): Try again sends "Your last reply was cut off. Please finish
+    it." The model sees its earlier tool results. That sentence never counts as a yes;
+  - the order had gone through: "Genie placed your order, but ...", with no Try again. If the same yes
+    still arrives twice, the server answers `CONFIRMATION_USED` and creates no second order.
 
 - **Eval methodology (grader v2).** `npm run eval` drives Genie through `/api/chat` with a rule-based
   simulated user, then reads back every order over MCP. The grader (`scripts/eval-grade.ts`) is a pure
