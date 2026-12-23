@@ -89,7 +89,8 @@ npm run ui:smoke              # headless browser test (first time: npx playwrigh
 ## Deploy (Vercel + Neon)
 
 1. Create a Neon project and copy its **pooled** connection string.
-2. Import the repo in Vercel and set `DATABASE_URL` (and optionally `ORDER_SIM_SPEED`).
+2. Import the repo in Vercel and set `DATABASE_URL` and `GOOGLE_GENERATIVE_AI_API_KEY` (optional settings: `.env.example`).
+   Without the Gemini key everything works except the chat with Genie.
 3. Deploy. The `vercel-build` script runs migrations and the seed before `next build`.
 
 ## Feature status
