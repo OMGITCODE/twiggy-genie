@@ -40,6 +40,7 @@ describe("eval dashboard data", () => {
 
   it("shows how many cases needed another attempt, and why, or that an older run didn't save why", () => {
     const run = (startOfRanAt: string) => loadReports().find((r) => r.ranAt.startsWith(startOfRanAt) && r.grader === 2)!.sets.find((x) => x.label === "All")!;
+    expect(run("2026-12-23T21:20")).toMatchObject({ retried: 5, modelFailures: expect.stringContaining("gemini-3.1-flash-lite 429: 48") });
     expect(run("2026-12-23T12:12")).toMatchObject({ retried: 2, modelFailures: expect.stringContaining("gemini-3.1-flash-lite 504: 12") });
     expect(run("2026-12-23T08:22")).toMatchObject({ retried: 14, modelFailures: null });
     expect(run("2026-12-22")).toMatchObject({ retried: 3, modelFailures: null });
