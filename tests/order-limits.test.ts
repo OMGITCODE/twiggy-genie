@@ -67,6 +67,10 @@ describe("a price per dish", () => {
     ["Add 2 each of naan and roti, total budget ₹350", undefined, 350],
     ["Total budget ₹350, two each of naan and roti", undefined, 350],
     ["2 each of naan and roti under 350", undefined, 350],
+    ["Add 2 each of naan and roti, ₹350 total budget", undefined, 350],
+    ["2 each of naan and roti. ₹350/- is my limit", undefined, 350],
+    ["2 each of naan and roti, budget - 350", undefined, 350],
+    ["2 each, and my budget for the whole order is 350", undefined, 350],
     ["3 pizzas under ₹600 total", undefined, 600],
     ["A pizza for each of us, total budget ₹600", undefined, 600],
     ["₹200 each, total budget ₹350", 200, 350],
@@ -198,7 +202,8 @@ describe("a diet for the whole order", () => {
 
   // A dish that is only talked about is not a wish for it.
   it.each(["Does this contain chicken?", "Can you check if this contains chicken?", "Tell me if there's egg in it", "What are the ingredients of the chicken biryani?", "Do you have chicken biryani?",
-    "Don't add chicken", "Do not include any chicken please", "Remove the chicken biryani", "No onion, garlic or egg please", "This has chicken and egg in it", "I'm allergic to chicken", "My friend had fish yesterday"])(
+    "Don't add chicken", "Do not include any chicken please", "Remove the chicken biryani", "No onion, garlic or egg please", "This has chicken and egg in it", "I'm allergic to chicken", "My friend had fish yesterday", "No nuts/eggs", "No onions (or eggs)",
+    "Don't remove the veg restriction", "Why did you remove the veg restriction?", "Remove the veg biryani", "Can I add chicken later?"])(
     "\"only veg today\" stays after: %s", async (text) => {
       expect(dietNeeded(text)).toBeUndefined();
       const { says, call, saved } = await person();
@@ -221,7 +226,8 @@ describe("a diet for the whole order", () => {
     expect((await call("place_order", { confirmation_id: preview.confirmation_id })).code).toBe("OK");
   });
 
-  it.each(["Add a chicken biryani too", "Can you add some chicken for my friend?", "My friend wants fish", "2 butter chicken", "Non-veg is fine today", "I'm okay with chicken", "Is this veg? Add a chicken biryani please"])(
+  it.each(["Add a chicken biryani too", "Can you add some chicken for my friend?", "My friend wants fish", "2 butter chicken", "Non-veg is fine today", "I'm okay with chicken", "Is this veg? Add a chicken biryani please",
+    "Remove the veg restriction", "Can you remove the vegetarian limit please?", "Forget the veg only rule, I want fish"])(
     "is relaxed by a clear request: %s", async (text) => {
       const { says, call, saved } = await person();
       await says("Only veg today");
@@ -252,6 +258,17 @@ describe("a diet for the whole order", () => {
 describe("things to avoid", () => {
   it.each([
     ["Start over, I'm allergic to peanuts and eggs", ["peanut", "egg"]],
+    ["Pizza (no peanuts, no eggs) under 300", ["peanut", "egg"]],
+    ["Pizza - no peanuts - under 300", ["peanut"]],
+    ["Pizza — no peanuts — under 300", ["peanut"]],
+    ["No peanuts/eggs", ["peanut", "egg"]],
+    ["No peanuts + no eggs", ["peanut", "egg"]],
+    ["Allergic to peanuts and/or eggs", ["peanut", "egg"]],
+    ["No peanuts 🥜 please", ["peanut"]],
+    ["No 🥜 peanuts please", ["peanut"]],
+    ["Don't add peanuts 🙏 2 pizzas please", ["peanut"]],
+    ["Pizza w/o peanuts", ["peanut"]],
+    ["Budget - 350, allergy - peanuts, eggs", ["peanut", "egg"]],
     ["I am allergic to peanuts, eggs and milk. Show me dosas", ["dairy", "peanut", "egg"]],
     ["no peanuts or eggs please", ["peanut", "egg"]],
     ["I have a nut allergy", ["peanut", "tree_nut"]],
@@ -330,11 +347,11 @@ describe("a delivery time", () => {
 
 describe("starting over", () => {
   it.each(["Start over", "I want to start over", "Can we start over?", "Could you start a new order please", "Let me start again", "Start over. Do you have pizza under 300?", "ok, new order: 2 dosas", "naya order",
-    "I want to start over, don't add peanuts", "Start over dont add peanuts", "Don't add peanuts and start over", "I don't like this, start over", "Never mind, start over"])(
+    "I want to start over, don't add peanuts", "Start over dont add peanuts", "Don't add peanuts and start over", "I don't like this, start over", "Never mind, start over", "Restart my order, no peanuts", "I want to restart"])(
     "is asked for in: %s", (text) => expect(asksToStartOver(text)).toBe(true));
 
   it.each(["Why did you start over?", "Is this a new order?", "Don't start over", "What happens if I start over?", "Where is my new order?", "How do I start a new order?", "I already placed a new order", "Should I start over?", "yes, place the order",
-    "Please don't start over, add a dosa", "Don't clear the cart and start over", "Start over? No, don't", "Start over, no wait, don't"])(
+    "Please don't start over, add a dosa", "Don't clear the cart and start over", "Start over? No, don't", "Start over, no wait, don't", "Don't restart", "Can you restart the chat?", "Start a new order after this one arrives", "I'll start over later"])(
     "is not asked for in: %s", (text) => expect(asksToStartOver(text)).toBe(false));
 
   it("drops the old limits and saves all the new ones", async () => {
@@ -364,6 +381,57 @@ describe("starting over", () => {
     expect(await saved()).toMatchObject({ orderDiet: null, maxItemPrice: null, maxTotal: total, maxEtaMinutes: null, extraAllergens: ["peanut"] });
     expect((await limits()).blocked_allergens).toEqual(["peanut", "egg"]);
     for (const allergen of ["peanut", "egg"]) expect((await call("add_to_cart", { dish_id: withAllergen(allergen).id })).code).toBe("ALLERGEN_CONFLICT");
+  });
+
+  const LIMITS = { orderDiet: "veg", maxItemPrice: 200, maxTotal: 400, maxEtaMinutes: 60, extraAllergens: ["peanut"] };
+  it.each([
+    ["Start over but keep my budget", {}],
+    ["Start over, same limits as before", {}],
+    ["Start over without changing my budget", {}],
+    ["Start over, but don't remove the peanut restriction", {}],
+    ["New order please. The budget stays the same.", {}],
+    ["Naya order, budget wahi", {}],
+    ["Start over, same limits, and don't add eggs", { extraAllergens: ["peanut", "egg"] }],
+    ["Start over with the same limits, but increase my budget to 600", { maxTotal: 600 }],
+  ])("empties the cart but keeps the limits: %s", async (text, changed) => {
+    const { says, call, saved } = await person();
+    await says("Only veg today, ₹200 each, total 400, within 60 minutes, no peanuts");
+    const safe = menu.find((d) => d.veg_type === "veg" && d.price <= 200 && !d.allergens.includes("peanut"))!;
+    expect((await call("add_to_cart", { dish_id: safe.id })).code).toBe("OK");
+    expect(await saved()).toMatchObject(LIMITS);
+
+    await says(text);
+    expect((await call("view_cart")).items).toEqual([]);
+    expect(await saved()).toMatchObject({ ...LIMITS, ...changed });
+  });
+
+  it("an MCP client's clear_cart keeps them too, and adds what the message says to avoid", async () => {
+    const { says, call } = await person();
+    await says("Only veg today, under 400, no peanuts");
+    const cleared = await call("clear_cart", { user_request: "Start over with the same budget, and don't add eggs" });
+    expect(cleared).toMatchObject({ code: "OK", active_limits: { diet: "veg", max_total: 400, blocked_allergens: ["peanut", "egg"] } });
+  });
+
+  it("a new amount is a new limit, not the old one: \"keep the budget at 500\"", async () => {
+    const { says, saved } = await person();
+    await says("Only veg today, under 400");
+    await says("Start over, keep the budget at 500");
+    expect(await saved()).toMatchObject({ orderDiet: null, maxTotal: 500 });
+  });
+
+  it.each(["Clear the cart, but don't reset my budget", "Empty the cart and keep my limits"])("is not asked for in \"%s\": an ordinary clear, and the limits stay", async (text) => {
+    const { says, call } = await person();
+    await says("Only veg today, under 400");
+    await call("add_to_cart", { dish_id: vegDish(0, 200).id });
+    expect(await call("clear_cart", { user_request: text })).toMatchObject({ code: "OK", items: [], active_limits: { diet: "veg", max_total: 400 } });
+  });
+
+  it.each(["Start over but keep the items", "Start over without clearing my cart", "Don't clear the cart or my budget"])("is unclear in \"%s\", so the cart stays", async (text) => {
+    const { says, call } = await person();
+    await call("add_to_cart", { dish_id: vegDish(0, 200).id });
+    await says(text);
+    expect((await call("clear_cart", { user_request: text })).code).toBe("VALIDATION_ERROR");
+    expect((await call("view_cart")).items).toHaveLength(1);
   });
 
   it("\"Don't start over\" keeps the cart and every limit", async () => {

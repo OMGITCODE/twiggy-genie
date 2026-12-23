@@ -21,16 +21,34 @@ export type Clause = {
   asked: boolean;
 };
 
-/** The spelling these rules expect: lower case, no apostrophes, "1,500" as "1500". */
-export const plain = (text: string) =>
-  text.toLowerCase().replace(/[’']/g, "").replace(/(\d),(?=\d)/g, "$1").replace(/\n+/g, ". ").replace(/\s+/g, " ").trim();
+const EMOJI = String.raw`[\p{Extended_Pictographic}\u{FE0F}\u{200D}\u{1F3FB}-\u{1F3FF}]+`;
+/** Chat spelling, and what these rules expect instead. The order matters. */
+const SPELLING: [RegExp, string][] = [
+  [new RegExp(`\\b(no|without|avoid) ?${EMOJI}`, "gu"), "$1 "], // "no 🥜 nuts"
+  [new RegExp(EMOJI, "gu"), ", "], // "no nuts 🙏 start over"
+  [/['’‘"“”*]/g, ""], // "don't" is "dont"
+  [/(\d),(?=\d)/g, "$1"], // "1,500" is "1500"
+  [/\n+/g, ". "],
+  [/\s+/g, " "],
+  [/\bw\/o\b/g, "without"],
+  [/ ?\++ ?/g, " and "],
+  [/\b(budget|limit) [-–—]+ (?=(?:₹|rs\.?|inr)? ?\d)/g, "$1: "], // "budget - 350"
+  [/\b(allerg(?:y|ies)) [-–—]+ /g, "$1: "], // "allergies - nuts"
+  // Used like a comma: "pizza (no nuts)", "start over — no nuts", "no nuts/eggs". But "₹300-400" is one range.
+  [/[()[\]|•]|(?:^| )-+ |(?<!\d) ?[–—]+ ?(?!\d)| \/ |(?<=[a-z])\/(?=[a-z])/g, ", "],
+  [/\s+/g, " "],
+  [/ ,/g, ","],
+];
+export const plain = (text: string) => SPELLING.reduce((said, [from, to]) => said.replace(from, to), text.toLowerCase()).trim();
 
 /** Words that can stand before the first real one: "ok so please…". */
 export const OPENERS = "(?:(?:so|and|but|or|also|then|ok|okay|yes|no|hey|hi|hello|genie|please|pls|wait|well|btw|actually|just|now|hmm) )*";
 
-const JOINT = /([,&]| - | (?:and|but|then|so|because|with|aur|lekin) )/;
+const JOINT = /([,&]| (?:and|but|then|so|because|with|aur|lekin) )/;
+/** "Without changing my budget" says no, like "don't change my budget". */
+const WITHOUT = "without (?:changing|touching|removing|dropping|losing|clearing|resetting)";
 /** People leave out the comma: "start over dont add peanuts". But "I don't add" and "please don't add" are one part. */
-const MISSING_COMMA = /\b(?!(?:i|we|you|they|he|she|it|please|pls|and|but|so|or|if|why|just|also)\b)(\w+) (?=(?:please |pls )?(?:dont|do not|never) (?:add|include|put|use)\b)/g;
+const MISSING_COMMA = new RegExp(String.raw`\b(?!(?:i|we|you|they|he|she|it|please|pls|and|but|so|or|if|why|just|also)\b)(\w+):? (?=(?:please |pls )?(?:dont|do not|never) (?:add|include|put|use)\b|${WITHOUT}\b)`, "g");
 
 /** Begins like a question. "Can you…" and "do you have…" are polite requests, "do it" and "has to be" are orders. */
 const ASKS = new RegExp(
@@ -47,11 +65,11 @@ const ASKS_FOR_OPTIONS = /\b(?:which|who|where|whats?|anything|something|possibl
 /** Unless it is about one dish or this order: "is there chicken in this?", "does it have egg?". */
 const ABOUT_ONE = /\b(?:its?|this|that|thats|these|those|them)\b(?! (?:place|restaurant|shop|menu|area|city|price|range|budget)\b)|\bin (?:the|my|your) (?!menu|area|city|price|range|budget)|\bany (?:chance|way)\b/;
 
-const SAYS_NO = /\b(?:dont|do not|never|not|cant|cannot|wont|isnt|arent|doesnt(?! matter)|didnt|shouldnt|wouldnt|mat|nahi|nahin|no need|no reason|without changing|too (?:long|late|slow|much|many|expensive))\b/;
+const SAYS_NO = new RegExp(String.raw`\b(?:dont|do not|never|not|cant|cannot|wont|isnt|arent|doesnt(?! matter)|didnt|shouldnt|wouldnt|mat|nahi|nahin|no need|no reason|${WITHOUT}|too (?:long|late|slow|much|many|expensive))\b`);
 /** "Don't add egg and fish" is one "don't", but "not spicy and in 30 minutes" is two things. */
 const DONT = /\b(?:dont|do not|never|cant|cannot|mat)\b/;
 /** "Don't add peanuts and start over" is two things, but "don't clear the cart and start over" is one "don't". */
-const NO_TO_FOOD = /\b(?:add|include|put|use|want|like|need|serve)\b(?! to\b)/;
+const NO_TO_FOOD = /\b(?:add|include|put|use|want|like|need|serve|eat|have)\b(?! to\b)/;
 const JUST_DONT = /^(?:(?:no|please|wait) )*(?:dont|do not|never)$/;
 /** Takes back what was said before it: "increase my budget to 500, no don't". */
 const TAKES_BACK = /^(?:(?:no|please|wait|sorry|actually) )*(?:dont|do not|never|never mind|nevermind|not now|forget it|leave it)$/;
@@ -59,7 +77,7 @@ const TAKES_BACK = /^(?:(?:no|please|wait|sorry|actually) )*(?:dont|do not|never
 /** Has a thought of its own, whatever stands before it: "I need…", "can you…", "45 minutes is fine". */
 const OWN_THOUGHT = /^(?:(?:so|and|but|also|then|now|just) )*(?:i|im|id|ill|ive|we|my|our|want|need|can|could|would|will|may|lets?|please|pls)\b|\b(?:is|are|its) (?:fine|ok|okay)\b/;
 const INSTRUCTION = new RegExp(
-  `^${OPENERS}(?:add|order|get|give|bring|send|show|find|suggest|recommend|search|deliver|include|put|make|change|switch|swap|replace|remove|cancel|skip|clear|start|set|keep|limit|` +
+  `^${OPENERS}(?:add|order|get|give|bring|send|show|find|suggest|recommend|search|deliver|include|put|make|change|switch|swap|replace|remove|cancel|skip|clear|start|restart|reset|set|keep|limit|` +
     `increase|raise|reduce|lower|forget|drop|ignore|use|try|take|go|only|no|without|avoid|under|below|max|budget|total|new order)\\b`,
 );
 
@@ -106,10 +124,10 @@ export function clausesOf(text: string): Clause[] {
   return all;
 }
 
-const UNSURE = /\b(?:if|agar|maybe|perhaps|might)\b|(?<!\bi )\b(?:says?|said|told)\b/;
+const UNSURE = /\b(?:if|agar|maybe|perhaps|might|later|after|tomorrow|next time)\b|(?<!\bi )\b(?:says?|said|told)\b/;
 const POLITE = new RegExp(`^${OPENERS}(?:can|could|will|would|may|shall) (?:you|i|we)\\b|\\b(?:please|pls)\\b`);
 
-/** Clear enough to loosen a limit or to start over. "Remove my budget?", "maybe…" and "if I raise it to 500" are not. */
+/** Clear enough to loosen a limit or to start over, now. "Remove my budget?", "maybe…", "if I raise it to 500" and "later" are not. */
 export const isClearRequest = (c: Clause) => c.kind === "request" && !UNSURE.test(c.text) && (!c.asked || POLITE.test(c.text));
 
 /** The message without its questions, for rules that read whole phrases. */

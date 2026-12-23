@@ -21,7 +21,7 @@ export type BudgetWords = { kind: "cap" | "change"; amount: number } | { kind: "
 const NOT_OVER = /\b(?:dont|do not|never|cant|cannot|shouldnt|should not|not|nothing)(?: (?:want|to|spend|pay|afford|go|show|me|anything|cost|be|take|wait))* (?:more than|over|above|beyond|exceed|cross) (?=\d)/g;
 /** "₹1,500" -> "1500", so amounts are easy to match. */
 const clean = (text: string) =>
-  plain(text.replace(/\bbudget[’']s\b/gi, "budget is")).replace(/₹|\brs\.?(?=\s*\d)|\binr\b/g, " ")
+  plain(text.replace(/\bbudget[’']s\b/gi, "budget is")).replace(/₹|\/-|\brs\.?(?=\s*\d)|\binr\b/g, " ")
     .replace(/\bactually,/g, "actually").replace(/\s+/g, " ").replace(NOT_OVER, "max ").trim();
 
 // A number that is money, not "30 minutes", "2 plates" or "50%".
@@ -48,8 +48,9 @@ const CHANGE = [
 const CAP = [
   new RegExp(String.raw`\b(?:under|below|within|less than|cheaper than|up to|upto|max|maximum|at most|(?:not|no) more than)\b(?: of| is)? ?${MONEY}`),
   // "my budget is 300", "budget should be 300", "a 300 budget", "300 ka budget hai"
-  new RegExp(String.raw`\b${BUDGET}\b(?: (?:of|is|at|hai|only|just|sirf|strictly|(?:should|will|would) be)| ?[:=])* ?${MONEY}`),
-  new RegExp(String.raw`${MONEY}(?: (?:rupees|rupaye|rs))?(?: ka)? budget\b`),
+  new RegExp(String.raw`\b${BUDGET}\b(?: (?:of|is|at|hai|only|just|sirf|strictly|(?:should|will|would) be|for (?:everything|today|tonight|(?:the|this|my) (?:whole )?order))| ?[:=])* ?${MONEY}`),
+  // "350 total budget", "350 is my limit"
+  new RegExp(String.raw`${MONEY}(?: ?(?:rupees|rupaye|rs|bucks))?(?: (?:ka|is|hai|${OWN}))* (?:budget|limit|cap|max|maximum)\b`),
   // "keep the budget at 300", "limit it to 300". Here "limit" must be the verb, not "the time limit to 45".
   new RegExp(String.raw`\b(?:keep|restrict|stick|(?<!\b(?:${OWN}|time|delivery|eta|budget|spending|money) )(?:limit|cap))(?: (?:it|budget|spending|limit|cap|${OWN}))* (?:at|to) ${MONEY}`),
   new RegExp(String.raw`\b(?:only|just) (?:have|got|spend) ?${MONEY}|\bhave only ?${MONEY}`),
@@ -229,11 +230,23 @@ export function onlyAsksAboutMinutes(text: string, minutes: number): boolean {
 
 const STARTS_OVER = new RegExp(
   `^(?:(?:please|pls|lets|let me|ok|okay|yes|now|so|then|just|actually|hey|genie|(?:i )?want|id like|i would like|(?:can|could|may|shall) (?:we|i|you)|to|start|place|make|a|an|another) )*` +
-    `(?:start (?:over|again|afresh|fresh)|(?:new|fresh) order|naya order|phir se shuru)\\b(?! (?:later|tomorrow))`,
+    `(?:start (?:over|again|afresh|fresh|from scratch)|restart(?: (?:the|my|our|this) (?:order|cart))?(?! (?:the|my|our|this)\\b)|(?:new|fresh) order|naya order|phir se shuru)\\b`,
 );
-/** "Don't start over", "don't clear my cart": the items stay, even if a model wants to remove them. */
+const LIMIT_WORD = /\b(?:budget|spending|price|limits?|cap|restrictions?|rules?|diet|allerg\w*|preferences?|delivery time|everything else)\b/;
+const CART_WORD = /\b(?:cart|items?|(?:re)?start)\b/;
+const CLEARS = /\b(?:clear(?:ing)?|empty(?:ing)?|reset(?:ting)?|delet(?:e|ing)|los(?:e|ing)|restart|start (?:over|again|afresh|fresh|from scratch|(?:an? )?(?:new|another)))\b/;
+/** "Don't start over", "don't clear my cart", "keep the items": they stay, even if a model wants to remove them. "Don't reset my budget" is not about them. */
 export const asksToKeepCart = (userRequest: string | undefined): boolean =>
-  partsOf(userRequest ?? "").some((c) => c.kind === "no" && /\b(?:clear|empty|reset|delete|lose|restart|start (?:over|again|afresh|fresh|(?:an? )?(?:new|another)))\b/.test(c.text));
+  partsOf(userRequest ?? "").some((c) =>
+    c.kind === "no"
+      ? CLEARS.test(c.text) && (CART_WORD.test(c.text) || !LIMIT_WORD.test(c.text))
+      : c.kind === "request" && /\bkeep (?:\w+ ){0,5}(?:cart|items?)$/.test(c.text) && !LIMIT_WORD.test(c.text));
+/** "Start over, same budget", "…but don't remove the peanut restriction": only the items go. "Keep the budget at 500" is a new limit instead. */
+export const asksToKeepLimits = (userRequest: string | undefined): boolean =>
+  partsOf(userRequest ?? "").some((c) => LIMIT_WORD.test(c.text) &&
+    (c.kind === "no"
+      ? /\b(?:chang|touch|remov|drop|forget|los|clear|reset|delet)\w*\b/.test(c.text)
+      : c.kind === "request" && /\b(?:keep|same|still|stays?|remains?|remember|leave(?! out)|wahi)\b/.test(c.text) && !/\d/.test(c.text)));
 
 /**
  * "start over", "new order": the user drops the old request, its limits included. "Clear the

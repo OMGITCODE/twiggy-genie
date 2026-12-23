@@ -130,7 +130,7 @@ const REJECTED = new RegExp(
     String.raw`(?:${LISTED} ${FOOD}${LIST_END})*`, "g");
 /** One spelling for each diet, without what the user rejected: "no chicken, only vegetarian" becomes ", only veg". */
 const dietWords = (text: string) =>
-  plain(text).replace(/\bnon[ -]*veg(?:etarian)?\b/g, "nonveg").replace(/\bveg(?:etarians?|gie)?\b/g, "veg").replace(REJECTED, "");
+  plain(text).replace(/\bnon[ ,-]*veg(?:etarian)?\b/g, "nonveg").replace(/\bveg(?:etarians?|gie)?\b/g, "veg").replace(REJECTED, "");
 
 /** Meat or egg named in `words`. Eggs the user is allergic to are not a wish for eggs. */
 function animalFood(words: string, avoided: Allergen[]): Diet | undefined {
@@ -161,11 +161,15 @@ function dishRequests(text: string): string {
   return clausesOf(dietWords(text)).filter((c) => (asks = asksForDish(c) && (!c.continues || asks))).map((c) => c.text).join(", ");
 }
 
+/** "Remove the veg restriction" takes back "only veg today". "Remove the veg biryani" doesn't. */
+const DROPS_DIET = /\b(?:remove|forget|drop|ignore|cancel|lift)(?: about)?(?: (?:the|my|our|this|that|only))* (?:veg(?:etarian)?|jain|eggetarian|diet(?:ary)?)(?: only| diet)? (?:restriction|limit|rule)s?\b/;
+const dropsDiet = (text: string) => clausesOf(plain(text)).some((c) => isClearRequest(c) && DROPS_DIET.test(c.text));
+
 /**
  * What the user clearly asks for needs at least this diet: "a chicken biryani" needs nonveg, "egg
  * fried rice" eggetarian. This relaxes "only veg today", so "does this contain chicken?" is not enough.
  */
-export const dietNeeded = (text: string): Diet | undefined => animalFood(dishRequests(text), avoidedAllergens(text));
+export const dietNeeded = (text: string): Diet | undefined => (dropsDiet(text) ? "nonveg" : animalFood(dishRequests(text), avoidedAllergens(text)));
 
 /** Do the user's words clearly ask for a diet this loose? "Add a chicken dish too" does, "suggest something else" doesn't. */
 export function asksForDiet(userRequest: string | undefined, next: Diet): boolean {
@@ -229,6 +233,7 @@ export function avoidedAllergens(text: string): Allergen[] {
       const strong = /^(?:allerg|can)/.test(m[1]); // then "prawns" or "paneer" counts too
       // Read the list item by item, and stop at the first other thing: "no peanuts and egg curry" wants the curry.
       for (const item of sentence.slice(m.index + m[0].length).split(/,(?: and| or)?|&|\b(?:and|or|aur)\b/)) {
+        if (!item.trim()) continue; // "nuts and/or eggs", "nuts (peanuts), eggs"
         const [word, next] = item.trim().replace(BEFORE_ALLERGEN, "").split(/\s+/);
         const clear = !next || AFTER_ALLERGEN.test(next);
         if (strong ? !known(word) : !ALLERGEN_NAME.test(word) || !clear) break;

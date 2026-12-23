@@ -19,6 +19,10 @@ describe("each part of a message is read on its own", () => {
     ["Budget ₹1,500, not too spicy", ["request: budget ₹1500", "no: not too spicy"]],
   ])("%s", (text, parts) => expect(read(text)).toEqual(parts));
 
+  // In a chat, a dash, a bracket, a slash or an emoji often stands where these rules expect a comma.
+  it.each(["Start over — don't add peanuts", "Start over—don't add peanuts", "Start over -- don't add peanuts", "Start over: don't add peanuts", "Start over (don't add peanuts)", "Start over 🙏 don't add peanuts", "“Start over”, don't add peanuts"])(
+    "punctuation doesn't change it: %s", (text) => expect(read(text)).toEqual(["request: start over", "no: dont add peanuts"]));
+
   it.each([
     ["Does this have egg, chicken or fish?", ["question", "question"]],
     ["Don't clear the cart and start over", ["no", "no"]],

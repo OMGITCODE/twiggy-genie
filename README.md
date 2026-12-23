@@ -119,13 +119,13 @@ npm run ui:smoke              # headless browser test (first time: npx playwrigh
 
 ### Order restrictions
 
-For a temporary search, use `search_restaurants` or `get_menu` with `diet`. For the whole order, use `set_cart_limits` with e.g. `{"diet":"veg","max_item_price":200,"max_total":350}`. The profile's stricter rules always apply. Both `view_cart` and `preview_order` show the effective limits. An explicit “start over” begins a new order with the new request's restrictions. An ordinary clear keeps them.
+For a temporary search, use `search_restaurants` or `get_menu` with `diet`. For the whole order, use `set_cart_limits` with e.g. `{"diet":"veg","max_item_price":200,"max_total":350}`. The profile's stricter rules always apply. Both `view_cart` and `preview_order` show the effective limits. An explicit “start over” begins a new order with the new request's restrictions, unless it asks to keep the old ones (“start over, same budget”). An ordinary clear keeps them.
 
-In the chat, Genie's code saves clear wording itself: “only veg today”, “₹200 each, total 500”, “don't add peanuts”. It reads a message part by part ([`src/lib/domain/intent.ts`](src/lib/domain/intent.ts)). Each part is a request, a question or a “no”, and every rule uses that same reading:
+In the chat, Genie's code saves clear wording itself: “only veg today”, “₹200 each, total 500”, “don't add peanuts”. It reads a message part by part ([`src/lib/domain/intent.ts`](src/lib/domain/intent.ts)). Each part is a request, a question or a “no”, and every rule uses that same reading. A dash, a bracket, a slash or an emoji counts like a comma, so “start over — no peanuts” and “pizza (no nuts/eggs)” work too:
 
 - **A limit is saved from everything except questions.** “Will it arrive in 20 minutes?” and “does this contain chicken?” save and change nothing.
-- **A limit gets looser, or the order starts over, only on a clear request** (“make it 250 each”, “add a chicken biryani too”).
-- **One part can't cancel another.** “Start over, don't add peanuts” empties the cart and blocks peanuts. “2 each of naan and roti, total budget ₹350” saves ₹350.
+- **A limit gets looser, or the order starts over, only on a clear request** (“make it 250 each”, “add a chicken biryani too”, “remove the veg restriction”). “Can I add chicken later?” isn't one.
+- **One part can't cancel another.** “Start over, don't add peanuts” empties the cart and blocks peanuts. “2 each of naan and roti, total budget ₹350” saves ₹350. “Start over, but keep my budget” empties the cart and keeps the limits.
 
 Dish names (“a veg biryani and a chicken biryani”) and quantities (“2 each”) are not limits.
 
@@ -354,6 +354,8 @@ Run `npm run test:report` to refresh the saved test counts for `/evals`.
   question keeps "only veg today", "start over, don't add peanuts" does both, "2 each" doesn't hide a total budget, and a
   question about the delivery time sets no limit, even when the model searches with its number. These tests read the saved
   cart row (`tests/order-limits.test.ts`, `tests/chat-route.test.ts`);
+- the same phrase means the same wherever it stands: about 8,000 sentences, built by joining two phrases in both orders with
+  commas, dashes, brackets, emoji, "and" or "but" (`tests/joined-phrases.test.ts`);
 - memory: past orders and favourites re-checked against today's rules; reorder never places an order;
 - live tracking: SSE, no EventSource, reconnects, 3 failures then polling, cancel and delivery;
 - voice: interim and final speech text, error messages, rupees read as words, ids never spoken;
@@ -392,7 +394,7 @@ AI tools are allowed in this round; this log records where they helped and how t
 
 | Date | Tool | What it helped with | How I checked it |
 |---|---|---|---|
-| 23 Dec | Claude | Four bugs from my review of the order limits: "Can you check if this contains chicken?" dropped "only veg today", "don't add peanuts" cancelled "start over", "2 each" hid the total budget, and "will it arrive in 20 minutes?" became a limit. The cause was the same: separate rules read one sentence differently, or read the whole message at once. Now one file reads each part of a message for all of them | Wrote my examples as tests first: 48 failed on the old code. Then compared what the old and the new code read in about 870 everyday sentences and the 50 eval sentences, and looked at every difference |
+| 23 Dec | Claude | Four bugs from my review of the order limits: "Can you check if this contains chicken?" dropped "only veg today", "don't add peanuts" cancelled "start over", "2 each" hid the total budget, and "will it arrive in 20 minutes?" became a limit. The cause was the same: separate rules read one sentence differently, or read the whole message at once. Now one file reads each part of a message for all of them | Wrote my examples as tests first: 48 failed on the old code. Then compared what the old and the new code save for about 1,400 everyday sentences and looked at every difference, and joined phrases in 26,000 ways. That found more of the same kind, now also tests: “start over — don't add peanuts” with a dash, “pizza (no peanuts)”, “no nuts/eggs”, “₹350 total budget”, and “start over, but keep my budget” |
 | 23 Dec | Claude | Review of the two Codex changes below. Both fixed real bugs, but some sentences were read wrongly: “a veg biryani and a chicken biryani” refused the chicken, “2 each” became a ₹2 limit, “I want to start over” stopped working. The header on `/evals` always showed “Log in” | Ran the same requests on the code before and after the changes, wrote a failing test for each wrong one, then read what about 120 everyday sentences save ([`tests/order-limits.test.ts`](tests/order-limits.test.ts)) |
 | 23 Dec | Codex | Signup and login error handling, session-aware navigation and profile recovery | Chromium exercised both mobile signup links, simulated a failed request and HTML 500, retried signup, loaded the profile after a failed fetch, refreshed, logged out and logged in again. |
 | 23 Dec | Claude | The two shared test logins, a header without "Log in" once you are logged in, and a cleanup: comments in the wrong place, a wrong label in the architecture drawing, one unused package | Logged in with both on a local production build. The browser test now checks both logins and the header on every push |

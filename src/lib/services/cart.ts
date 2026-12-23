@@ -11,7 +11,7 @@ import type { DB, Queryable, Tx } from "@/db/client";
 import { cartItems, cartRequests, carts, dishes, restaurants, type Diet, type Dish, type Restaurant } from "@/db/schema";
 import { asksForDiet, avoidedAllergens, checkDishForUser, dietNeeded, mergeAllergens, normalizeAllergens, orderDietFromText, requestedDiet, stricterDiet } from "@/lib/domain/diet";
 import { etaMinutes } from "@/lib/domain/eta";
-import { asksToKeepCart, asksToRaiseBudget, asksToRaiseItemCap, asksToRelaxEta, asksToStartOver, budgetFromText, etaCapFromText, itemCapFromText } from "@/lib/domain/limits";
+import { asksToKeepCart, asksToKeepLimits, asksToRaiseBudget, asksToRaiseItemCap, asksToRelaxEta, asksToStartOver, budgetFromText, etaCapFromText, itemCapFromText } from "@/lib/domain/limits";
 import { AppError } from "@/lib/errors";
 import { loadUserContext, lowerOf, type UserContext } from "./context";
 
@@ -373,12 +373,14 @@ export async function clearCart(db: DB, userId: string, userRequest?: string) {
   if (asksToKeepCart(userRequest)) throw new AppError("VALIDATION_ERROR", "The user asked to keep the cart, so nothing was removed. Ask them first if they want to clear it.");
   return db.transaction(async (tx) => {
     const cart = await lockCart(tx, userId);
-    if (asksToStartOver(userRequest)) {
-      const text = userRequest ?? "";
-      const budget = budgetFromText(text);
-      const limits = statedLimits(text, true);
-      await resetCart(tx, cart, { ...limits, max_total: budget && budget.kind !== "remove" ? budget.amount : undefined });
+    const text = userRequest ?? "";
+    const startsOver = asksToStartOver(text);
+    const budget = startsOver ? budgetFromText(text) : null;
+    const said = startsOver ? { ...statedLimits(text, true), max_total: budget && budget.kind !== "remove" ? budget.amount : undefined } : undefined;
+    if (startsOver && !asksToKeepLimits(text)) {
+      await resetCart(tx, cart, said);
     } else {
+      await applyInlineLimits(tx, cart, said); // "start over, same budget, no peanuts": the old limits stay and the new ones are added
       await tx.delete(cartItems).where(eq(cartItems.cartId, cart.id));
       await tx.update(carts).set({ restaurantId: null, version: cart.version + 1, updatedAt: new Date() }).where(eq(carts.id, cart.id));
     }
@@ -483,7 +485,10 @@ function statedLimits(text: string, startsOver = false): InlineLimits {
  */
 export async function applyStatedBudget(db: DB, userId: string, message: string) {
   const userText = message.slice(0, 2000); // enough for any order, and a pasted book can't keep the server busy
-  if (asksToStartOver(userText)) return (await clearCart(db, userId, userText)).active_limits;
+  if (asksToStartOver(userText)) {
+    const { active_limits } = await clearCart(db, userId, userText);
+    if (!asksToKeepLimits(userText)) return active_limits;
+  }
   const said = budgetFromText(userText);
   const inline = statedLimits(userText);
   const { profile, limits } = await loadUserContext(db, userId);
