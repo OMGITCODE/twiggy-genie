@@ -6,10 +6,12 @@
  */
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { eq } from "drizzle-orm";
 import { afterAll, describe, expect, it } from "vitest";
 import { closeDb, getDb } from "@/db/client";
+import { carts } from "@/db/schema";
 import { avoidedAllergens, dietNeeded, orderDietFromText, requestedDiet } from "@/lib/domain/diet";
-import { asksToRaiseBudget, asksToRaiseItemCap, asksToStartOver, budgetFromText, etaCapFromText, itemCapFromText } from "@/lib/domain/limits";
+import { asksToRaiseBudget, asksToRaiseItemCap, asksToRelaxEta, asksToStartOver, budgetFromText, etaCapFromText, itemCapFromText } from "@/lib/domain/limits";
 import { searchCaps } from "@/lib/genie/agent";
 import { applyStatedBudget, viewCart } from "@/lib/services/cart";
 import { buildMcpServer } from "@/mcp/server";
@@ -28,6 +30,7 @@ const open = new Set(restaurantsJson.filter((r) => r.is_open && r.city === "Beng
 const menu = dishesJson.filter((d) => open.has(d.restaurant_id));
 const chicken = menu.find((d) => /chicken/i.test(d.name) && d.price < 400)!;
 const vegDish = (min: number, max: number) => menu.find((d) => d.veg_type === "veg" && d.price > min && d.price <= max)!;
+const withAllergen = (allergen: string) => menu.find((d) => d.allergens.includes(allergen))!;
 
 async function person(diet = "nonveg", allergens: string[] = []) {
   const userId = await makeUser({ diet, allergens, city: "Bengaluru" });
@@ -40,6 +43,8 @@ async function person(diet = "nonveg", allergens: string[] = []) {
     /** What Genie saves from a message before its model runs. */
     says: (text: string) => applyStatedBudget(db, userId, text),
     limits: async () => (await viewCart(db, userId)).active_limits,
+    /** What the database holds, not what a function returned. */
+    saved: async () => (await db.select().from(carts).where(eq(carts.userId, userId)))[0],
     call: async (name: string, args: Record<string, unknown> = {}) => {
       const r = await client.callTool({ name, arguments: args });
       const body = (r.structuredContent ?? JSON.parse((r.content as { text: string }[])[0].text)) as Record<string, unknown>;
@@ -57,6 +62,17 @@ describe("a price per dish", () => {
     ["My budget is 200 each", 200, null],
     ["max 200 per plate", 200, null],
     ["two samosas under 40 each", 40, null],
+    // "2 each" is how many. It says nothing about money, and it must not hide a total next to it.
+    ["Add 2 each of naan and roti", undefined, null],
+    ["Add 2 each of naan and roti, total budget ₹350", undefined, 350],
+    ["Total budget ₹350, two each of naan and roti", undefined, 350],
+    ["2 each of naan and roti under 350", undefined, 350],
+    ["3 pizzas under ₹600 total", undefined, 600],
+    ["A pizza for each of us, total budget ₹600", undefined, 600],
+    ["₹200 each, total budget ₹350", 200, 350],
+    ["₹200 each, total 500. Will it arrive in 20 minutes?", 200, 500],
+    ["₹200 each, don't add peanuts", 200, null],
+    ["Keep it under 300, each dish", 300, null],
   ] as const)("is read from: %s", (text, each, total) => {
     expect(itemCapFromText(text)).toBe(each);
     expect(budgetFromText(text)).toEqual(total === null ? null : { kind: "cap", amount: total });
@@ -117,6 +133,29 @@ describe("the total", () => {
   });
 });
 
+describe("a quantity next to a total budget", () => {
+  const snacks = menu.filter((d) => d.price === 92 && d.veg_type === "veg" && d.restaurant_id === "R109"); // ₹92 each: 2 + 1 fit in ₹350, 2 + 2 don't
+
+  it("saves the total, and every later change and the checkout keep to it", async () => {
+    const { says, call, saved } = await person();
+    const [a, b] = snacks.map((d) => d.id);
+    await says("Add 2 each of bhel puri and pani puri, total budget ₹350");
+    expect(await saved()).toMatchObject({ maxTotal: 350, maxItemPrice: null });
+
+    expect((await call("add_to_cart", { dish_id: a, quantity: 2 })).code).toBe("OK");
+    expect((await call("add_to_cart", { dish_id: b, quantity: 2 })).code).toBe("BUDGET_EXCEEDED"); // ₹368
+    expect((await call("add_to_cart", { dish_id: b, quantity: 1 })).code).toBe("OK"); // ₹276
+    expect((await call("update_cart_item", { dish_id: b, quantity: 2 })).code).toBe("BUDGET_EXCEEDED");
+    const preview = await call("preview_order");
+    expect(preview).toMatchObject({ code: "OK", total: 276, active_limits: { max_total: 350, max_item_price: null } });
+
+    await says("Keep 2 each of the first one, but the total budget is ₹250");
+    expect(await saved()).toMatchObject({ maxTotal: 250, maxItemPrice: null });
+    expect((await call("place_order", { confirmation_id: preview.confirmation_id })).code).toBe("CART_CHANGED");
+    expect((await call("preview_order")).code).toBe("BUDGET_EXCEEDED");
+  });
+});
+
 describe("a diet for the whole order", () => {
   it.each([
     ["Only veg today", "veg"],
@@ -157,6 +196,49 @@ describe("a diet for the whole order", () => {
     expect((await vegetarian.call("add_to_cart", { dish_id: chicken.id })).code).toBe("DIET_CONFLICT");
   });
 
+  // A dish that is only talked about is not a wish for it.
+  it.each(["Does this contain chicken?", "Can you check if this contains chicken?", "Tell me if there's egg in it", "What are the ingredients of the chicken biryani?", "Do you have chicken biryani?",
+    "Don't add chicken", "Do not include any chicken please", "Remove the chicken biryani", "No onion, garlic or egg please", "This has chicken and egg in it", "I'm allergic to chicken", "My friend had fish yesterday"])(
+    "\"only veg today\" stays after: %s", async (text) => {
+      expect(dietNeeded(text)).toBeUndefined();
+      const { says, call, saved } = await person();
+      await says("Only veg today");
+      await call("add_to_cart", { dish_id: vegDish(0, 200).id });
+      const before = await call("view_cart");
+      await says(text);
+      expect(await saved()).toMatchObject({ orderDiet: "veg" });
+      expect((await call("view_cart")).items).toEqual(before.items);
+      expect((await call("set_cart_limits", { diet: "nonveg", user_request: text })).code).toBe("LIMIT_RAISE_NOT_ALLOWED");
+      expect((await call("add_to_cart", { dish_id: chicken.id })).code).toBe("DIET_CONFLICT");
+    });
+
+  it("an ingredient question changes nothing, not even the cart version, so a shown preview stays valid", async () => {
+    const { says, call } = await person();
+    await says("Only veg today");
+    await call("add_to_cart", { dish_id: vegDish(0, 200).id });
+    const preview = await call("preview_order");
+    await says("Can you check if this contains chicken?");
+    expect((await call("place_order", { confirmation_id: preview.confirmation_id })).code).toBe("OK");
+  });
+
+  it.each(["Add a chicken biryani too", "Can you add some chicken for my friend?", "My friend wants fish", "2 butter chicken", "Non-veg is fine today", "I'm okay with chicken", "Is this veg? Add a chicken biryani please"])(
+    "is relaxed by a clear request: %s", async (text) => {
+      const { says, call, saved } = await person();
+      await says("Only veg today");
+      await says(text);
+      expect(await saved()).toMatchObject({ orderDiet: null });
+      expect((await call("add_to_cart", { dish_id: chicken.id })).code).toBe("OK");
+      const vegetarian = await person("veg"); // the same words never touch the profile's diet
+      await vegetarian.says(text);
+      expect((await vegetarian.call("add_to_cart", { dish_id: chicken.id })).code).toBe("DIET_CONFLICT");
+    });
+
+  it("a question in the same message doesn't hide the diet, and isn't one itself", () => {
+    expect(orderDietFromText("Only veg today. Does this contain chicken?")).toBe("veg");
+    expect(orderDietFromText("Can you check if this is only veg?")).toBeUndefined();
+    expect(requestedDiet("Is this Jain?")).toBeUndefined();
+  });
+
   it("a search follows the words of the search only", () => {
     expect(requestedDiet("veg biryani")).toBe("veg");
     expect(requestedDiet("Jain food")).toBe("jain");
@@ -182,15 +264,61 @@ describe("things to avoid", () => {
     ["a vegetarian dinner without dairy under 350", ["dairy"]],
     ["no tree nuts", ["tree_nut"]],
     ["no peanuts and egg curry", ["peanut"]], // the egg curry is what they want
+    ["Don't add peanuts", ["peanut"]],
+    ["Please do not include any peanuts", ["peanut"]],
+    ["Please avoid peanuts", ["peanut"]],
+    ["Without peanuts", ["peanut"]],
+    ["I don't want nuts or milk in it", ["dairy", "peanut", "tree_nut"]],
+    ["Don't use anything with peanuts", ["peanut"]],
+    ["I want to avoid dairy", ["dairy"]],
+    ["Is this safe for me, I'm allergic to peanuts and eggs", ["peanut", "egg"]],
   ])("are all read from: %s", (text, allergens) => expect(avoidedAllergens(text)).toEqual(allergens));
 
-  it.each(["I'm not allergic to peanuts", "I don't have a peanut allergy", "No allergies", "Is there no egg in this?", "No paneer please, butter chicken", "No problem with nuts", "egg fried rice please", "no egg curry, get dal", "no nut allergy", "I don't mind peanuts", "Is it nut free?"])(
+  it.each(["I'm not allergic to peanuts", "I don't have a peanut allergy", "No allergies", "Is there no egg in this?", "No paneer please, butter chicken", "No problem with nuts", "egg fried rice please", "no egg curry, get dal", "no nut allergy", "I don't mind peanuts", "Is it nut free?",
+    "Can you check if this is nut free?", "Don't avoid peanuts", "Don't remove the peanuts", "I don't want egg fried rice", "Why don't you add peanuts?", "You don't add peanuts, right?"])(
     "are not read from: %s", (text) => expect(avoidedAllergens(text)).toEqual([]));
 });
 
 describe("a delivery time", () => {
   it.each(["Something spicy in 30 minutes", "within 30 min", "Do you have pizza in 30 minutes?", "Start over, pizza under ₹300, no peanuts, within 30 minutes"])("is read from: %s", (text) => expect(etaCapFromText(text)).toBe(30));
   it.each(["Will it arrive in 20 minutes?", "will it arrive in 20 minutes", "Why can't it come in 20 minutes?", "I'll be home in 40 minutes", "I have a meeting in 20 minutes", "2 masala dosas"])("is not read from: %s", (text) => expect(etaCapFromText(text)).toBeUndefined());
+
+  // The words, Genie's search and "may the limit be raised?" must all read the same sentence the same way.
+  it.each([
+    ["Will it arrive in 20 minutes?", 20, null],
+    ["Can it arrive in 30 minutes?", 30, null],
+    ["Can you deliver in 20 minutes?", 20, null],
+    ["Is delivery in 20 minutes possible?", 20, null],
+    ["Can you tell me if it will be here in 20 minutes?", 20, null],
+    ["Delivery in 20 minutes?", 20, null],
+    ["It says it will arrive in 20 minutes", 20, null],
+    ["Which restaurants deliver in 20 minutes?", 20, null],
+    ["Only show food arriving within 20 minutes", 20, 20],
+    ["I need delivery within 30 minutes", 30, 30],
+    ["Can you get me a pizza in 30 minutes?", 30, 30],
+    ["It must arrive within 30 minutes", 30, 30],
+    ["Will it be spicy? I need it within 30 minutes", 30, 30],
+  ] as const)("%s (Genie searches with %i minutes) saves %s", async (text, searched, expected) => {
+    expect(etaCapFromText(text) ?? null).toBe(expected);
+    expect(searchCaps({ max_eta_minutes: searched }, text).max_eta_minutes ?? null).toBe(expected);
+
+    const { says, call, saved } = await person();
+    await says(text);
+    expect((await saved()).maxEtaMinutes).toBe(expected);
+
+    // 15 minutes were saved before: a question can't raise it, and a new wish can't either without the user's yes.
+    const hurried = await person();
+    await hurried.says("within 15 minutes");
+    await hurried.says(text);
+    expect((await hurried.saved()).maxEtaMinutes).toBe(15);
+    if (expected === null) {
+      expect(asksToRelaxEta(text, searched)).toBe(false);
+      expect((await hurried.call("set_cart_limits", { max_eta_minutes: searched, user_request: text })).code).toBe("LIMIT_RAISE_NOT_ALLOWED");
+      expect((await hurried.saved()).maxEtaMinutes).toBe(15);
+    } else {
+      expect((await call("view_cart")).active_limits).toMatchObject({ max_eta_minutes: expected });
+    }
+  });
 
   it("a question about it doesn't block the order", async () => {
     const { says, call } = await person();
@@ -201,10 +329,12 @@ describe("a delivery time", () => {
 });
 
 describe("starting over", () => {
-  it.each(["Start over", "I want to start over", "Can we start over?", "Could you start a new order please", "Let me start again", "Start over. Do you have pizza under 300?", "ok, new order: 2 dosas", "naya order"])(
+  it.each(["Start over", "I want to start over", "Can we start over?", "Could you start a new order please", "Let me start again", "Start over. Do you have pizza under 300?", "ok, new order: 2 dosas", "naya order",
+    "I want to start over, don't add peanuts", "Start over dont add peanuts", "Don't add peanuts and start over", "I don't like this, start over", "Never mind, start over"])(
     "is asked for in: %s", (text) => expect(asksToStartOver(text)).toBe(true));
 
-  it.each(["Why did you start over?", "Is this a new order?", "Don't start over", "What happens if I start over?", "Where is my new order?", "How do I start a new order?", "I already placed a new order", "Should I start over?", "yes, place the order"])(
+  it.each(["Why did you start over?", "Is this a new order?", "Don't start over", "What happens if I start over?", "Where is my new order?", "How do I start a new order?", "I already placed a new order", "Should I start over?", "yes, place the order",
+    "Please don't start over, add a dosa", "Don't clear the cart and start over", "Start over? No, don't", "Start over, no wait, don't"])(
     "is not asked for in: %s", (text) => expect(asksToStartOver(text)).toBe(false));
 
   it("drops the old limits and saves all the new ones", async () => {
@@ -214,5 +344,35 @@ describe("starting over", () => {
     await says("I want to start over. I'm allergic to peanuts and eggs, my budget is 300");
     expect((await call("view_cart")).items).toEqual([]);
     expect(await limits()).toMatchObject({ max_total: 300, blocked_allergens: ["peanut", "egg"] });
+  });
+
+  it.each([
+    ["I want to start over, don't add peanuts", null],
+    ["Start over, pizza under ₹300, no peanuts", 300],
+    ["Start over and do not include peanuts", null],
+    ["Start over. Please avoid peanuts, budget ₹300", 300],
+    ["Let's start over without peanuts", null],
+  ] as const)("empties the cart, drops the old order's limits and keeps the new ones and the profile: %s", async (text, total) => {
+    const { says, call, saved, limits } = await person("nonveg", ["egg"]); // the profile's allergy
+    await says("Only veg today, ₹200 each, total 500, within 60 minutes, no soy");
+    expect(await saved()).toMatchObject({ orderDiet: "veg", maxItemPrice: 200, maxTotal: 500, maxEtaMinutes: 60, extraAllergens: ["soy"] });
+    const safe = menu.find((d) => d.veg_type === "veg" && d.price <= 200 && !d.allergens.some((a) => ["egg", "soy"].includes(a)))!;
+    expect((await call("add_to_cart", { dish_id: safe.id })).code).toBe("OK");
+
+    await says(text);
+    expect((await call("view_cart")).items).toEqual([]);
+    expect(await saved()).toMatchObject({ orderDiet: null, maxItemPrice: null, maxTotal: total, maxEtaMinutes: null, extraAllergens: ["peanut"] });
+    expect((await limits()).blocked_allergens).toEqual(["peanut", "egg"]);
+    for (const allergen of ["peanut", "egg"]) expect((await call("add_to_cart", { dish_id: withAllergen(allergen).id })).code).toBe("ALLERGEN_CONFLICT");
+  });
+
+  it("\"Don't start over\" keeps the cart and every limit", async () => {
+    const { says, call, saved } = await person();
+    await says("Only veg today, under 400");
+    await call("add_to_cart", { dish_id: vegDish(0, 200).id });
+    const before = await saved();
+    await says("Don't start over");
+    expect(await saved()).toEqual(before);
+    expect((await call("view_cart")).items).toHaveLength(1);
   });
 });

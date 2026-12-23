@@ -151,3 +151,50 @@ it("preserves this turn's restrictions when the model clears again", async () =>
   const cart = await viewCart(db, u);
   expect(cart.active_limits).toMatchObject({ diet: "veg", max_total: 300, max_eta_minutes: 30, blocked_allergens: ["peanut"] });
 });
+
+/** Genie may search with a number from a question. That must not turn the question into a limit. */
+describe("a question is not a limit, even when the model uses its number", () => {
+  const eta = async (u: string) => (await viewCart(db, u)).active_limits.max_eta_minutes;
+
+  it.each(["Will it arrive in 20 minutes?", "Can you check if delivery takes less than 20 minutes?"])("no time limit is saved after: %s", async (text) => {
+    const u = await makeUser({ diet: "veg", city: "Bengaluru" });
+    const before = await viewCart(db, u);
+    gemini.replies = [calls("search_restaurants", { query: "dosa", max_eta_minutes: 20 }), calls("set_cart_limits", { max_eta_minutes: 20 }), says("Most dosas take about 30 minutes.")];
+    expect(await chat(u, text)).toMatchObject({ error: undefined, text: "Most dosas take about 30 minutes." });
+    expect(await viewCart(db, u)).toEqual(before); // no limit, and the same cart version
+  });
+
+  it("a saved 15-minute limit stays 15", async () => {
+    const u = await makeUser({ diet: "veg", city: "Bengaluru" });
+    await setCartLimits(db, u, { max_eta_minutes: 15 });
+    gemini.replies = [calls("search_restaurants", { max_eta_minutes: 20 }), calls("set_cart_limits", { max_eta_minutes: 20 }), says("It would take longer than 15 minutes.")];
+    await chat(u, "Will it arrive in 20 minutes?");
+    expect(await eta(u)).toBe(15);
+  });
+
+  it.each([["Only show food arriving within 20 minutes", 20], ["Jaldi, 20 minute delivery please", 20], ["I need delivery within 30 minutes", 30]] as const)("a real limit is still saved: %s", async (text, minutes) => {
+    const u = await makeUser({ diet: "veg", city: "Bengaluru" });
+    gemini.replies = [calls("search_restaurants", { max_eta_minutes: minutes }), says("Here is what arrives in time.")];
+    await chat(u, text);
+    expect(await eta(u)).toBe(minutes);
+  });
+
+  it("\"only veg today\" survives an ingredient question, whatever the model tries", async () => {
+    const u = await makeUser({ diet: "nonveg", city: "Bengaluru" });
+    gemini.replies = [says("Only veg it is.")];
+    await chat(u, "Only veg today");
+    gemini.replies = [calls("set_cart_limits", { diet: "nonveg", user_request: "Add chicken" }), says("No, there is no chicken in it.")];
+    await chat(u, "Can you check if this contains chicken?");
+    expect(JSON.stringify(gemini.prompt)).toContain("LIMIT_RAISE_NOT_ALLOWED");
+    expect((await viewCart(db, u)).active_limits.diet).toBe("veg");
+  });
+
+  it("starting over with \"don't add peanuts\" reaches the model with an empty cart and the new allergy", async () => {
+    const u = await makeUser({ diet: "veg", city: "Bengaluru" });
+    await addToCart(db, u, { dish_id: dish.id, max_total: 400 });
+    gemini.replies = [says("Fresh start, no peanuts. What would you like?")];
+    await chat(u, "I want to start over, don't add peanuts");
+    expect(await viewCart(db, u)).toMatchObject({ items: [], active_limits: { max_total: null, blocked_allergens: ["peanut"] } });
+    expect(JSON.stringify(gemini.prompt)).toContain("Allergies: peanut");
+  });
+});

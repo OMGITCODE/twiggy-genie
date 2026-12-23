@@ -11,25 +11,18 @@
  *     "remove the time limit" (not money), "remove the limit" (which one?)
  *
  * When in doubt the cap stays. The worst that can happen then is one more question.
+ * intent.ts decides which parts of a message are requests, questions or a "don't".
  */
+import { OPENERS, clausesOf, isClearRequest, plain, type Clause } from "./intent";
+
 export type BudgetWords = { kind: "cap" | "change"; amount: number } | { kind: "remove" } | null;
 
 /** "Don't spend more than 300" is a cap, not a "don't": it is read as "max 300". */
-const NOT_OVER = /\b(?:dont|do not|never|cant|cannot|should not|not|nothing)(?: (?:want|to|spend|pay|afford|go|show|me|anything))* (?:more than|over|above|beyond|exceed|cross) (?=\d)/g;
+const NOT_OVER = /\b(?:dont|do not|never|cant|cannot|shouldnt|should not|not|nothing)(?: (?:want|to|spend|pay|afford|go|show|me|anything|cost|be|take|wait))* (?:more than|over|above|beyond|exceed|cross) (?=\d)/g;
 /** "₹1,500" -> "1500", so amounts are easy to match. */
 const clean = (text: string) =>
-  text.toLowerCase().replace(/\bbudget[’']s\b/g, "budget is").replace(/[’']/g, "").replace(/(\d),(?=\d)/g, "$1").replace(/₹|\brs\.?(?=\s*\d)|\binr\b/g, " ")
-    .replace(/\bactually,/g, "actually").replace(/\n+/g, ". ").replace(/\s+/g, " ").replace(NOT_OVER, "max ").trim();
-
-/** A message is read part by part, so "no peanuts" can't change what "budget 300" means. */
-const partsOf = (t: string) => t.split(/[.,!?;&]| - | (?:and|but|then|so|because|with|aur|lekin) /).map((p) => p.trim()).filter(Boolean);
-
-const HYPOTHETICAL = /\b(what if|should i|would it)\b/;
-const PER_DISH = /\b(each|apiece|per (dish|item|plate|piece|person|head))\b/;
-// Checked on the whole message: "don't, under any circumstances, remove my budget".
-const NEGATED = /\b(dont|do not|never|not|cant|cannot|mat|without changing)\b/;
-// Checked on each part: "no need to raise my budget to 500", "why did you remove my budget?".
-const NOT_ASKING = /\b(if|agar|why|how (?:do|can|to)|did (?:you|i)|no need|no reason|nahi|nahin)\b/;
+  plain(text.replace(/\bbudget[’']s\b/gi, "budget is")).replace(/₹|\brs\.?(?=\s*\d)|\binr\b/g, " ")
+    .replace(/\bactually,/g, "actually").replace(/\s+/g, " ").replace(NOT_OVER, "max ").trim();
 
 // A number that is money, not "30 minutes", "2 plates" or "50%".
 const MONEY = String.raw`\b(\d{2,6})(?!\d)(?!\s*(?:%|(?:min|mins|minutes?|hours?|hrs?|km|kms|stars?|am|pm|people|persons?|plates?|pieces?|pcs|items?|dish|dishes)\b))`;
@@ -109,38 +102,51 @@ const ITEM_CAP = [
   new RegExp(String.raw`\b(?:each|per)[ -]${UNIT} (?:limit|cap|price|budget)(?: (?:of|is|to|at|now))* (\d{2,6})\b`, "g"),
   new RegExp(String.raw`\b(?:${LIMITED}|${BUDGET}(?: (?:of|is|to|at|now))*) (\d{2,6})(?: rupees| rs)? ${EACH}\b(?! of\b)`, "g"),
 ];
-// Without a word like "under", "2 each" is how many (a dish can be ordered 50 times), and "is 150 each" is what it costs.
+// Without a word like "under", "is 150 each" is what it costs.
 const BARE_EACH = new RegExp(String.raw`(?<!\b(?:is|are|was|were|its|theyre|at|for|costs?|costing) )\b(\d{2,6})(?: rupees| rs)? ${EACH}\b(?! of\b)`, "g");
+// "2 each" and "two of each" are how many, not how much: a dish can be ordered 50 times, and none is that cheap.
+const QUANTITY = /\b(?:[1-4]?\d|50|an?|one|two|three|four|five|six|seven|eight|nine|ten)(?: (?:plates?|pieces?|portions?|servings?))?(?: of)? each\b(?: of\b)?/g;
+const TOTAL = /\b(?:total|overall)(?: of| is| at|:)? (\d{2,6})\b|\b(\d{2,6}) (?:in )?(?:total|overall)\b/g;
+// "Under 300, each dish" and "for each person, under 300" are one thought.
+const EACH_AFTER = new RegExp(`, (?=(?:for )?${EACH}(?: ${UNIT})?(?:[.,!?;]|$))`, "g");
+const EACH_BEFORE = new RegExp(`((?:^|[.,!?;] )(?:for )?${EACH}(?: ${UNIT})?),`, "g");
 
-/** Splits a message into the price per dish and the rest, so "₹200 each, total 500" is two limits. */
-function separatePrices(text: string) {
-  const t = clean(text);
+/** A message is read part by part, so "no peanuts" or "2 each" can't change what "budget 300" means. */
+const partsOf = (text: string) => clausesOf(clean(text).replace(EACH_AFTER, " ").replace(EACH_BEFORE, "$1"));
+
+/** Takes the price per dish out of the parts, so "₹200 each, total 500" is two limits. */
+function separatePrices(clauses: Clause[]) {
   const prices: number[] = [];
   const collect = (least: number) => (match: string, amount: string) => {
     if (Number(amount) < least) return match;
     prices.push(Number(amount));
-    return ", ";
+    return " ";
   };
-  let rest = ITEM_CAP.reduce((left, pattern) => left.replace(pattern, collect(20)), t);
-  if (!t.includes("?")) {
-    rest = rest.replace(BARE_EACH, collect(51));
-    // Next to a price per dish, "total 500" is a limit too. Alone it can be a fact: "the total is 450".
-    if (prices.length) rest = rest.replace(/\b(?:total|overall)(?: of| is| at|:)? (\d{2,6})\b|\b(\d{2,6}) (?:in )?(?:total|overall)\b/g, (_, before, after) => `budget ${before ?? after}`);
-  }
-  return { rest, unit: prices.length ? Math.min(...prices) : undefined };
+  let rest = clauses.map((c) => {
+    if (c.kind === "question") return c;
+    const text = ITEM_CAP.reduce((left, pattern) => left.replace(pattern, collect(20)), c.text);
+    return { ...c, text: (c.asked ? text : text.replace(BARE_EACH, collect(51))).replace(QUANTITY, " ") };
+  });
+  // Next to a price per dish, "total 500" is a limit too. Alone it can be a fact: "the total is 450".
+  if (prices.length) rest = rest.map((c) => (c.asked || c.kind === "question" ? c : { ...c, text: c.text.replace(TOTAL, (_, before, after) => `budget ${before ?? after}`) }));
+  return {
+    // An "each" that is still there makes the amount next to it unclear, but only in its own part.
+    rest: rest.filter((c) => !new RegExp(`\\b${EACH}\\b`).test(c.text)).map((c) => ({ ...c, text: c.text.replace(/\s+/g, " ").trim() })),
+    unit: prices.length ? Math.min(...prices) : undefined,
+  };
 }
 
 export function itemCapFromText(text: string): number | undefined {
-  const t = clean(text);
-  if (HYPOTHETICAL.test(t) || /\b(?:remove|ignore|drop|forget|dont|do not)\b/.test(t)) return undefined;
-  return separatePrices(t).unit;
+  // "Remove the 200 each limit" names a price to drop it.
+  return separatePrices(partsOf(text).filter((c) => !/\b(?:remove|ignore|drop|forget|dont|do not)\b/.test(c.text))).unit;
 }
 
+// In a question only the user's own budget counts: "does it fit my budget of 300?". "Is the total under 500?" sets nothing.
+const OWN_BUDGET = [new RegExp(String.raw`\bbudget of ?${MONEY}`), new RegExp(String.raw`${MONEY}(?: (?:rupees|rupaye|rs))? budget\b`)];
+
 export function budgetFromText(text: string): BudgetWords {
-  const { rest: t } = separatePrices(text);
-  if (!t || HYPOTHETICAL.test(t) || PER_DISH.test(t)) return null;
-  const parts = partsOf(t);
-  const requests = NEGATED.test(t) ? [] : parts.filter((p) => !NOT_ASKING.test(p));
+  const { rest } = separatePrices(partsOf(text));
+  const requests = rest.filter(isClearRequest).map((c) => c.text);
 
   const change = firstAmount(CHANGE, requests);
   if (change != null) return { kind: "change", amount: change };
@@ -153,8 +159,9 @@ export function budgetFromText(text: string): BudgetWords {
     if (drops) return { kind: "remove" };
   }
 
-  const pieces = parts.filter((p) => !DROP_BUDGET.test(p)).flatMap((p) => p.split(BEFORE_BUDGET));
-  const cap = firstAmount(CAP, pieces.filter((p) => !/\b(?:dont|do not|never)\b/.test(p)));
+  const said = rest.filter((c) => !DROP_BUDGET.test(c.text));
+  const pieces = said.filter((c) => c.kind !== "question").flatMap((c) => c.text.split(BEFORE_BUDGET));
+  const cap = firstAmount(CAP, pieces.filter((p) => !/\b(?:dont|do not|never)\b/.test(p))) ?? firstAmount(OWN_BUDGET, said.filter((c) => c.kind === "question").map((c) => c.text));
   return cap == null ? null : { kind: "cap", amount: cap };
 }
 
@@ -166,49 +173,72 @@ export function asksToRaiseBudget(userRequest: string | undefined, next: number 
 
 /** Same idea for the price per dish: "make it 250 each", "remove the per-dish limit". */
 export function asksToRaiseItemCap(userRequest: string | undefined, next: number | null): boolean {
-  const t = clean(userRequest ?? "");
-  if (HYPOTHETICAL.test(t) || NEGATED.test(t) || NOT_ASKING.test(t)) return false;
-  if (next === null) return [String.raw`\b(?:remove|forget|drop|ignore)\b`, String.raw`\b(?:each|per[ -]${UNIT})\b`, String.raw`\b(?:limit|cap|price|budget)\b`].every((words) => new RegExp(words).test(t));
+  const requests = partsOf(userRequest ?? "").filter(isClearRequest).map((c) => c.text);
+  if (next === null) {
+    const removal = [String.raw`\b(?:remove|forget|drop|ignore)\b`, String.raw`\b(?:each|per[ -]${UNIT})\b`, String.raw`\b(?:limit|cap|price|budget)\b`].map((words) => new RegExp(words));
+    return requests.some((t) => removal.every((words) => words.test(t)));
+  }
+  const t = requests.join(", ");
   return itemCapFromText(t) === next && new RegExp(String.raw`\b(?:${RAISE}|now|actually|instead|can (?:spend|go|pay)|(?:is|are) (?:fine|ok|okay))\b`).test(t);
 }
 
-/** Same idea for the delivery-time limit: "45 minutes is fine", "increase the time limit to 45", "remove the time limit". */
-export function asksToRelaxEta(userRequest: string | undefined, next: number | null): boolean {
-  const t = clean(userRequest ?? "");
-  if (HYPOTHETICAL.test(t) || NEGATED.test(t)) return false;
-  const asks =
-    next === null
-      ? new RegExp(String.raw`${DROP_TIME.source}|\bno (?:rush|hurry)\b|\btake your time\b`)
-      : new RegExp(String.raw`\b${next} ?(?:min|mins|minutes?)\b|\b(?:${TIME_LIMIT})\b[^\d]*(?:\bfrom \d+ to )?\b${next}\b`);
-  return partsOf(t).some((p) => !NOT_ASKING.test(p) && asks.test(p));
-}
-
-// "Will it arrive in 20 minutes?" asks for a fact. "Do you have pizza in 30 minutes?" is still a request.
-const ASKS_FACT = /^(?:(?:so|and|but|ok|okay|hey|genie) )*(?:will|is (?!there)|are (?!there)|was|were|does|did|has|had|how|why|when|which|should|(?:can|could) it)\b/;
-const ABOUT_ME = /\b(?:ill|i will|im|i am|we will|leave|meeting|class)\b/; // "I'll be home in 40 minutes"
+// The user's own plans and what the app says are not wishes: "I'll be home in 40 minutes", "my guests arrive in 40 minutes", "it says 20 minutes".
+const NOT_A_DEADLINE = new RegExp(
+  String.raw`\b(?:ill|i will|we will)(?! (?:wait|take|have|need)\b)|\b(?:im|i am|we are)(?! (?:looking|hoping|ok|okay|fine|good|happy)\b)|\b(?:leave|leaving|meeting|class)\b|` +
+    String.raw`^${OPENERS}(?:(?:itll|theyll|youll|thatll)|(?:it|that|this|they|you|(?:the|your|my|our) \w+) (?:will|is|was|says?|said|shows?|showed|takes?|took|promised|arrives?|comes?|delivers?))\b`,
+);
+// Only delivery words before the minutes: "can you deliver in 20 minutes?" asks if that is possible. "Can you get me pizza in 20 minutes?" names food, so it is a wish.
+const ASKS_IF_POSSIBLE = new RegExp(String.raw`^${OPENERS}(?:can|could|will|would|do|does|is|are|any|which|who|possible)\b`);
+const ONLY_DELIVERY = new RegExp(
+  String.raw`^${OPENERS}(?:(?:which|who|restaurants?|places?|can|could|will|would|do|does|is|are|there|any|you|i|we|they|that|it|this|them|here|home|me|us|to|my|the|our|order|office|` +
+    String.raw`deliver\w*|arriv\w*|reach\w*|com(?:e|es|ing)|get|have|bring|send|expect|be|make|guarantee|promise|possible|really|still|in|within|under|by|before|around|about|max|at most|less than|\d+ to) )*\d+ ?(?:min|mins|minutes?)\b`,
+);
+const asksWhen = (c: Clause) => c.kind === "question" || ((c.asked || ASKS_IF_POSSIBLE.test(c.text)) && (ONLY_DELIVERY.test(c.text) || /\bis it possible\b/.test(c.text)));
+/** Does this part say when the user wants the food? Saving a time limit, raising it and Genie's search all use this one rule. */
+const isDeadline = (c: Clause) => c.kind === "request" && !asksWhen(c) && !/\b(?:if|agar)\b/.test(c.text) && !NOT_A_DEADLINE.test(c.text);
 
 /** The latest delivery the user asks for: "within 30 minutes". */
 export function etaCapFromText(text: string): number | undefined {
-  for (const part of partsOf(clean(text))) {
+  for (const { text: part } of partsOf(text).filter(isDeadline)) {
     const minutes = Number(part.match(/\b(?:within|in|under|at most|max|less than|up to) (\d{1,3}) ?(?:min|mins|minutes?)\b/)?.[1]);
-    if (minutes > 0 && ![ASKS_FACT, ABOUT_ME, NOT_ASKING, NEGATED].some((rule) => rule.test(part))) return minutes;
+    if (minutes > 0) return minutes;
   }
 }
 
+/** Same idea as the budget, for the delivery time: "45 minutes is fine", "increase the time limit to 45", "remove the time limit". */
+export function asksToRelaxEta(userRequest: string | undefined, next: number | null): boolean {
+  const requests = partsOf(userRequest ?? "").filter(isClearRequest);
+  if (next === null) return requests.some((c) => new RegExp(String.raw`${DROP_TIME.source}|\bno (?:rush|hurry)\b|\btake your time\b`).test(c.text));
+  const newLimit = new RegExp(String.raw`\b(?:${TIME_LIMIT})\b[^\d]*(?:\bfrom \d+ to )?\b${next}\b`);
+  const minutes = new RegExp(String.raw`\b${next} ?(?:min|mins|minutes?)\b`);
+  return requests.some((c) => newLimit.test(c.text) || (isDeadline(c) && minutes.test(c.text)));
+}
+
+const numbersIn = (clauses: Clause[]) => clauses.flatMap((c) => c.text.match(/\d+/g) ?? []).map(Number);
+/** Every number that could be a limit, for wording the patterns above don't know: "I've got 150 bucks", "20 minute delivery". */
+export const statedNumbers = (text: string) => ({
+  money: numbersIn(separatePrices(partsOf(text)).rest.filter((c) => c.kind !== "question")),
+  minutes: numbersIn(partsOf(text).filter(isDeadline)),
+});
+
+/** Did the user only ASK about this many minutes? Then it is not a limit, whichever tool the model puts it in. */
+export function onlyAsksAboutMinutes(text: string, minutes: number): boolean {
+  const mentions = partsOf(text).filter((c) => numbersIn([c]).includes(minutes));
+  return mentions.length > 0 && mentions.every(asksWhen);
+}
+
+const STARTS_OVER = new RegExp(
+  `^(?:(?:please|pls|lets|let me|ok|okay|yes|now|so|then|just|actually|hey|genie|(?:i )?want|id like|i would like|(?:can|could|may|shall) (?:we|i|you)|to|start|place|make|a|an|another) )*` +
+    `(?:start (?:over|again|afresh|fresh)|(?:new|fresh) order|naya order|phir se shuru)\\b(?! (?:later|tomorrow))`,
+);
 /**
  * "start over", "new order": the user drops the old request, its limits included. "Clear the
  * cart" alone does not. Genie empties the cart on these words, so the part of the message must
  * begin with the request: "where is my new order?" doesn't.
  */
 export function asksToStartOver(userRequest: string | undefined): boolean {
-  const t = clean(userRequest ?? "");
-  const polite = "(?:can|could|may|shall) (?:we|i|you)";
-  const starts = new RegExp(
-    `^(?:(?:please|pls|lets|let me|ok|okay|yes|now|just|actually|hey|genie|i want|id like|i would like|${polite}|to|start|place|make|a|an|another) )*(?:start (?:over|again|afresh|fresh)|(?:new|fresh) order|naya order|phir se shuru)\\b`,
-  );
-  if (HYPOTHETICAL.test(t) || NEGATED.test(t)) return false;
-  // Sentence by sentence, because "Start over. Do you have pizza?" has a question only in its second half.
-  return (t.match(/[^.!?;]+[.!?;]*/g) ?? []).some((sentence) =>
-    partsOf(sentence).some((p) => starts.test(p) && !NOT_ASKING.test(p) && (!sentence.includes("?") || new RegExp(`\\b${polite}\\b`).test(p))),
-  );
+  const parts = partsOf(userRequest ?? "");
+  // "Start over, but don't clear my cart" is unclear, so nothing is cleared.
+  if (parts.some((c) => c.kind === "no" && /\b(?:clear|empty|reset|delete|lose|start|restart)\b/.test(c.text))) return false;
+  return parts.some((c) => isClearRequest(c) && STARTS_OVER.test(c.text));
 }

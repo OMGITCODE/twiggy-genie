@@ -121,7 +121,13 @@ npm run ui:smoke              # headless browser test (first time: npx playwrigh
 
 For a temporary search, use `search_restaurants` or `get_menu` with `diet`. For the whole order, use `set_cart_limits` with e.g. `{"diet":"veg","max_item_price":200,"max_total":350}`. The profile's stricter rules always apply. Both `view_cart` and `preview_order` show the effective limits. An explicit “start over” begins a new order with the new request's restrictions. An ordinary clear keeps them.
 
-In the chat, Genie's code saves clear wording itself: “only veg today”, “₹200 each, total 500”, “allergic to peanuts and eggs”. Dish names (“a veg biryani and a chicken biryani”), quantities (“2 each”) and questions (“will it arrive in 20 minutes?”) save nothing. A saved limit gets looser only when the user's own words ask for it (“make it 250 each”).
+In the chat, Genie's code saves clear wording itself: “only veg today”, “₹200 each, total 500”, “don't add peanuts”. It reads a message part by part ([`src/lib/domain/intent.ts`](src/lib/domain/intent.ts)). Each part is a request, a question or a “no”, and every rule uses that same reading:
+
+- **A limit is saved from everything except questions.** “Will it arrive in 20 minutes?” and “does this contain chicken?” save and change nothing.
+- **A limit gets looser, or the order starts over, only on a clear request** (“make it 250 each”, “add a chicken biryani too”).
+- **One part can't cancel another.** “Start over, don't add peanuts” empties the cart and blocks peanuts. “2 each of naan and roti, total budget ₹350” saves ₹350.
+
+Dish names (“a veg biryani and a chicken biryani”) and quantities (“2 each”) are not limits.
 
 ## Genie (chat agent)
 
@@ -342,6 +348,10 @@ Run `npm run test:report` to refresh the saved test counts for `/evals`.
 - budget wording: 74 messages with ₹400 saved ("no change to budget", "keep the budget at ₹300", "budget
   hata do"). After each one the test reads the saved cart: the budget is right, and the diet, allergies
   and time limit are unchanged. A model that makes up "remove my budget" is refused;
+- order limits: each part of a message is read as a request, a question or a "no" (`tests/intent.test.ts`). An ingredient
+  question keeps "only veg today", "start over, don't add peanuts" does both, "2 each" doesn't hide a total budget, and a
+  question about the delivery time sets no limit, even when the model searches with its number. These tests read the saved
+  cart row (`tests/order-limits.test.ts`, `tests/chat-route.test.ts`);
 - memory: past orders and favourites re-checked against today's rules; reorder never places an order;
 - live tracking: SSE, no EventSource, reconnects, 3 failures then polling, cancel and delivery;
 - voice: interim and final speech text, error messages, rupees read as words, ids never spoken;
@@ -358,7 +368,8 @@ Chrome versions. Re-introducing that bug makes the smoke test fail.
 - Delivery is calculated from the city centre; street addresses are not geocoded.
 - The Gemini key is on the free tier, so Genie uses Flash-Lite first. Several people chatting at once can
   hit the per-minute limit; Genie then waits briefly or says it is busy. The MCP server needs no model.
-- Budget wording is read with patterns (`src/lib/domain/limits.ts`), so an unusual sentence can be missed.
+- Limits are read from the user's words with patterns (`intent.ts`, `limits.ts` and `diet.ts` in `src/lib/domain/`), so an
+  unusual sentence can be missed. Things to avoid are read in English only: for "peanuts mat dalna" Genie's model has to save the allergy.
   An unclear request to raise or remove a budget changes nothing, so the user may have to say it again as
   "remove my budget". The total is still shown in the preview for the user to approve.
 - An external MCP client can skip saving the cap or invent the user's words. The server enforces only
@@ -379,6 +390,7 @@ AI tools are allowed in this round; this log records where they helped and how t
 
 | Date | Tool | What it helped with | How I checked it |
 |---|---|---|---|
+| 23 Dec | Claude | Four bugs from my review of the order limits: "Can you check if this contains chicken?" dropped "only veg today", "don't add peanuts" cancelled "start over", "2 each" hid the total budget, and "will it arrive in 20 minutes?" became a limit. The cause was the same: separate rules read one sentence differently, or read the whole message at once. Now one file reads each part of a message for all of them | Wrote my examples as tests first: 48 failed on the old code. Then compared what the old and the new code read in about 870 everyday sentences and the 50 eval sentences, and looked at every difference |
 | 23 Dec | Claude | Review of the two Codex changes below. Both fixed real bugs, but some sentences were read wrongly: “a veg biryani and a chicken biryani” refused the chicken, “2 each” became a ₹2 limit, “I want to start over” stopped working. The header on `/evals` always showed “Log in” | Ran the same requests on the code before and after the changes, wrote a failing test for each wrong one, then read what about 120 everyday sentences save ([`tests/order-limits.test.ts`](tests/order-limits.test.ts)) |
 | 23 Dec | Codex | Signup and login error handling, session-aware navigation and profile recovery | Chromium exercised both mobile signup links, simulated a failed request and HTML 500, retried signup, loaded the profile after a failed fetch, refreshed, logged out and logged in again. |
 | 23 Dec | Claude | The two shared test logins, a header without "Log in" once you are logged in, and a cleanup: comments in the wrong place, a wrong label in the architecture drawing, one unused package | Logged in with both on a local production build. The browser test now checks both logins and the header on every push |

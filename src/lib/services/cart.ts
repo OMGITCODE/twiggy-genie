@@ -9,7 +9,7 @@
 import { and, eq } from "drizzle-orm";
 import type { DB, Queryable, Tx } from "@/db/client";
 import { cartItems, cartRequests, carts, dishes, restaurants, type Diet, type Dish, type Restaurant } from "@/db/schema";
-import { avoidedAllergens, checkDishForUser, dietNeeded, mergeAllergens, normalizeAllergens, orderDietFromText, requestedDiet, stricterDiet } from "@/lib/domain/diet";
+import { asksForDiet, avoidedAllergens, checkDishForUser, dietNeeded, mergeAllergens, normalizeAllergens, orderDietFromText, requestedDiet, stricterDiet } from "@/lib/domain/diet";
 import { etaMinutes } from "@/lib/domain/eta";
 import { asksToRaiseBudget, asksToRaiseItemCap, asksToRelaxEta, asksToStartOver, budgetFromText, etaCapFromText, itemCapFromText } from "@/lib/domain/limits";
 import { AppError } from "@/lib/errors";
@@ -440,7 +440,7 @@ export async function setCartLimits(
     if (input.diet && isLooserDiet(input.diet, cart.orderDiet) && !asksForDiet(input.user_request, input.diet)) {
       throw new AppError(
         "LIMIT_RAISE_NOT_ALLOWED",
-        `The user asked for a ${cart.orderDiet} order and it stays. Offer a ${cart.orderDiet} dish, or ask the user first and send their exact words in user_request.`,
+        `The user asked for a ${cart.orderDiet} order and it stays. Offer a ${cart.orderDiet} dish, or ask the user first and send their exact words in user_request (for example "${input.diet} is fine today").`,
         { diet: cart.orderDiet },
       );
     }
@@ -463,11 +463,6 @@ export async function setCartLimits(
 
 /** Would this diet allow more than the one saved for the order? */
 const isLooserDiet = (next: Diet, saved: Diet | null) => saved != null && next !== saved && stricterDiet(next, saved) === saved;
-/** Do the user's own words ask for a diet this loose? "Add a chicken dish too" does, "suggest something else" doesn't. */
-const asksForDiet = (userRequest: string | undefined, next: Diet) => {
-  const named = dietNeeded(userRequest ?? "") ?? requestedDiet(userRequest ?? "");
-  return named != null && stricterDiet(next, named) === next;
-};
 
 /** The limits in one message. A message that starts over describes the whole new order, so any diet in it counts. */
 function statedLimits(text: string, startsOver = false): InlineLimits {

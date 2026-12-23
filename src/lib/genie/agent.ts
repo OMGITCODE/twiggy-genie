@@ -16,7 +16,7 @@ import { dynamicTool, isStepCount, jsonSchema, streamText, wrapLanguageModel, ty
 import { and, eq } from "drizzle-orm";
 import type { DB } from "@/db/client";
 import { orderConfirmations } from "@/db/schema";
-import { budgetFromText, itemCapFromText } from "@/lib/domain/limits";
+import { budgetFromText, onlyAsksAboutMinutes, statedNumbers } from "@/lib/domain/limits";
 import { applyStatedBudget, tightenCartLimits } from "@/lib/services/cart";
 import { CHALLENGE_TTL_MS } from "@/lib/services/checkout";
 import { getProfile } from "@/lib/services/users";
@@ -240,6 +240,7 @@ The server already enforces the diet, the allergies and these limits on every to
 
 How to decide: ask or act
 - Act when the user named or clearly described food (a dish, cuisine or craving) and the details you need are clear. Search right away; don't ask about things the profile already answers.
+- When the user only wants to know something ("does this contain egg?", "will it arrive in 20 minutes?"), answer it and leave the cart and the limits as they are.
 - Ask exactly ONE short question, and call no cart tools, when:
   * there is no food or craving at all ("something nice", "order food"): ask what they're in the mood for, with ${suggestion};
   * the message refers to something that doesn't exist yet ("make it two" with an empty cart): ask what they'd like two of;
@@ -301,18 +302,18 @@ async function shownInEarlierTurn(db: DB, userId: string, confirmationId: string
 
 /**
  * Safety net behind applyStatedBudget, for wording its rules don't know ("I've got 150 bucks").
- * The search filters that are the user's OWN limits for this order. A number counts only
- * if it is in the user's latest message, so a cap the model made up (for "cheap") is never
- * saved. "Under 300 each" is a price per dish, not a cap on the total, so it is skipped.
+ * The search filters that are the user's OWN limits for this order. A number counts only if
+ * the user's latest message states it as a limit, read with the same rules as applyStatedBudget:
+ * not one the model made up (for "cheap"), not a price per dish ("under 300 each"), and not a
+ * number from a question ("will it arrive in 20 minutes?").
  */
 export function searchCaps(args: Record<string, unknown>, userText: string): { max_total?: number; max_eta_minutes?: number } {
   const said = budgetFromText(userText);
-  const numbers = new Set((userText.replace(/(\d),(?=\d)/g, "$1").match(/\d+/g) ?? []).map(Number));
+  const { money, minutes } = statedNumbers(userText);
   // "a 150 dish and a 200 dish": several numbers, so none of them is clearly THE budget.
-  const amounts = [...numbers].filter((n) => n >= 50);
-  const stated = (v: unknown) => (typeof v === "number" && Number.isInteger(v) && v > 0 && numbers.has(v) ? v : undefined);
-  const perDish = /\b(each|apiece|per)\b/i.test(userText) || itemCapFromText(userText) != null;
-  return { max_total: perDish || amounts.length > 1 || (said && said.kind !== "cap") ? undefined : stated(args.max_price), max_eta_minutes: stated(args.max_eta_minutes) };
+  const oneAmount = new Set(money.filter((n) => n >= 50)).size <= 1;
+  const stated = (v: unknown, numbers: number[]) => (typeof v === "number" && v > 0 && numbers.includes(v) ? v : undefined);
+  return { max_total: oneAmount && (!said || said.kind === "cap") ? stated(args.max_price, money) : undefined, max_eta_minutes: stated(args.max_eta_minutes, minutes) };
 }
 
 export type GenieTurn = { db: DB; userId: string; messages: ModelMessage[]; lastUserText: string; firstModel?: string | null };
@@ -354,6 +355,11 @@ export async function startGenie({ db, userId, messages, lastUserText, firstMode
         if (t.name === "set_cart_limits") args.user_request = lastUserText.slice(0, 500);
         // Explicit restarts already ran before the model. A second clear only removes items.
         if (t.name === "clear_cart") delete args.user_request;
+        // "Will it arrive in 20 minutes?" asks for a fact. The model may search with that number, but never saves it as a limit.
+        if (t.name !== "search_restaurants" && typeof args.max_eta_minutes === "number" && onlyAsksAboutMinutes(lastUserText, args.max_eta_minutes)) {
+          delete args.max_eta_minutes;
+          if (t.name === "set_cart_limits" && Object.keys(args).length === 1) return { message: "Nothing was saved: the user asked a question about the delivery time. Answer it." }; // only user_request is left
+        }
         const searchKey = t.name === "search_restaurants" ? JSON.stringify(Object.entries(args).sort()) : null;
         if (searchKey) {
           if (searches.has(searchKey)) return searches.get(searchKey); // the same search again: no new query
