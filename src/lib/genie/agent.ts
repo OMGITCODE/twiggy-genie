@@ -411,6 +411,8 @@ export async function startGenie({ db, userId, messages, lastUserText, firstMode
     messages,
     tools,
     stopWhen: isStepCount(MAX_STEPS),
+    // No tools in the last step, so a turn always ends with an answer and never with one more search.
+    prepareStep: ({ stepNumber }) => (stepNumber === MAX_STEPS - 1 ? { toolChoice: "none" } : {}),
     temperature: 0,
     maxRetries: 1, // fallbacks already cover "model busy"; keep a slow turn from getting slower
     // Tool picking needs little deep thought; low thinking keeps each step fast.

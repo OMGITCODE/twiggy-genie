@@ -16,17 +16,17 @@ import restaurantsJson from "../data/restaurants.json";
 import dishesJson from "../data/dishes.json";
 
 type Part = { type: string; [k: string]: unknown };
-/** The scripted replies, one per model call: stream parts, or an HTTP error status. */
-const gemini = vi.hoisted(() => ({ replies: [] as (Part[] | number)[], asked: [] as string[], prompt: [] as unknown[] }));
+/** The scripted replies, one per model call: stream parts, or an HTTP error status. `withoutTools`: the reply when tools are switched off. */
+const gemini = vi.hoisted(() => ({ replies: [] as (Part[] | number)[], withoutTools: null as Part[] | null, asked: [] as string[], prompt: [] as unknown[] }));
 vi.mock("@ai-sdk/google", async () => {
   const { MockLanguageModelV4, convertArrayToReadableStream } = await import("ai/test");
   const google = (id: string) =>
     new MockLanguageModelV4({
       modelId: id,
-      doStream: async ({ prompt }) => {
+      doStream: async ({ prompt, toolChoice }) => {
         gemini.asked.push(id);
         gemini.prompt = prompt;
-        const reply = gemini.replies.shift() ?? 503;
+        const reply = (toolChoice?.type === "none" && gemini.withoutTools) || (gemini.replies.shift() ?? 503);
         if (typeof reply === "number") throw Object.assign(new Error("The model is overloaded"), { statusCode: reply });
         return { stream: convertArrayToReadableStream([{ type: "stream-start", warnings: [] }, ...reply] as never) };
       },
@@ -34,7 +34,7 @@ vi.mock("@ai-sdk/google", async () => {
   return { google };
 });
 const { POST } = await import("@/app/api/chat/route");
-const { modelOrder } = await import("@/lib/genie/agent");
+const { MAX_STEPS, modelOrder } = await import("@/lib/genie/agent");
 
 const usage = { inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 5, text: 5, reasoning: 0 } };
 const finish = (unified: string): Part => ({ type: "finish", finishReason: { unified, raw: undefined }, usage });
@@ -47,6 +47,7 @@ afterAll(() => closeDb());
 beforeEach(() => {
   clearModelHealth();
   gemini.replies = [];
+  gemini.withoutTools = null;
   gemini.asked = [];
   process.env.GOOGLE_GENERATIVE_AI_API_KEY = "test-key"; // never used: the model is a fake
   vi.spyOn(console, "error").mockImplementation(() => {});
@@ -125,6 +126,14 @@ describe("when a model fails during a chat turn", () => {
     expect(seen).toMatch(/"type":"tool-result","toolCallId":"c1"/);
     expect(seen).not.toContain('"c2"');
   });
+});
+
+it("ends every turn with an answer, even when the model only wants to look things up", async () => {
+  gemini.replies = Array.from({ length: 2 * MAX_STEPS }, (_, i) => calls("get_menu", { restaurant_id: dish.restaurant_id, query: `dish ${i}` }));
+  gemini.withoutTools = says("No chicken biryani is available right now.");
+  const r = await chat(await makeUser({ diet: "nonveg", city: "Bengaluru" }), "chicken biryani for two");
+  expect(r.text).toBe("No chicken biryani is available right now.");
+  expect(gemini.asked).toHaveLength(MAX_STEPS);
 });
 
 describe("when the model makes up the user's words", () => {
