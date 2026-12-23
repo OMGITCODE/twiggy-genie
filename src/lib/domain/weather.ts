@@ -17,6 +17,7 @@ export type WeatherHint = { summary: string; ideas: string };
 
 const TIMEOUT_MS = 1500;
 const CACHE_MS = 30 * 60 * 1000; // weather doesn't change much in 30 minutes
+const FAILURE_CACHE_MS = 2 * 60 * 1000; // a failed call is tried again soon
 const cache = new Map<string, { at: number; weather: Weather | null }>();
 
 /** WMO weather codes: 51-67 drizzle/rain, 80-82 rain showers, 95-99 thunderstorm. */
@@ -35,7 +36,7 @@ export function weatherSuggestion(w: Weather | null, city: string): WeatherHint 
     return { summary: `it's raining in ${city} (${temp}°C)`, ideas: "hot comfort food: Street Food like pav bhaji, Chinese noodles, or a warm biryani" };
   }
   if (w.tempC >= 33) {
-    return { summary: `it's hot in ${city} (${temp}°C)`, ideas: "something light and cool: Desserts, salads from Healthy, or South Indian lemon or curd-style rice" };
+    return { summary: `it's hot in ${city} (${temp}°C)`, ideas: "something light and cool: Desserts, salads from Healthy, or South Indian lemon rice" };
   }
   if (w.tempC <= 18) {
     return { summary: `it's cold in ${city} (${temp}°C)`, ideas: "something warm and hearty: North Indian dal makhani or a biryani" };
@@ -50,7 +51,7 @@ export async function fetchCityWeather(city: string, fetchImpl: typeof fetch = f
   if (!centre) return null;
 
   const hit = cache.get(city);
-  if (hit && now - hit.at < CACHE_MS) return hit.weather;
+  if (hit && now - hit.at < (hit.weather ? CACHE_MS : FAILURE_CACHE_MS)) return hit.weather;
 
   const url =
     `https://api.open-meteo.com/v1/forecast?latitude=${centre.lat}&longitude=${centre.lng}` +

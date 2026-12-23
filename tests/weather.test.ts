@@ -65,6 +65,14 @@ describe("fetchCityWeather (fake fetch, never the real API)", () => {
     expect(await fetchCityWeather("Atlantis", okFetch({ temperature_2m: 20 }))).toBeNull();
   });
 
+  it("tries again 2 minutes after a failure, not 30", async () => {
+    const down = vi.fn(async () => new Response("oops", { status: 503 })) as unknown as typeof fetch;
+    expect(await fetchCityWeather("Pune", down, 0)).toBeNull();
+    const up = okFetch({ temperature_2m: 30, precipitation: 0, weather_code: 0 });
+    expect(await fetchCityWeather("Pune", up, 60_000)).toBeNull();
+    expect((await fetchCityWeather("Pune", up, 121_000))?.tempC).toBe(30);
+  });
+
   it("can be switched off with GENIE_WEATHER=off", async () => {
     process.env.GENIE_WEATHER = "off";
     const f = okFetch({ temperature_2m: 20 });
@@ -80,6 +88,7 @@ describe("weather in Genie's prompt", () => {
   it("uses the weather in the no-food suggestion when there is a hint", () => {
     const hint = weatherSuggestion({ tempC: 26, rainMm: 2, code: 61 }, "Mumbai");
     const prompt = systemPrompt(profile, evening, hint);
+    expect(systemPrompt(profile, evening, hint, { max_total: 150, max_eta_minutes: null })).toContain("Limits the user set for this order: total at most ₹150.");
     expect(prompt).toContain("a dinner suggestion that fits the weather (it's raining in Mumbai (26°C)");
   });
 

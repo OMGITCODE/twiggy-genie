@@ -6,6 +6,7 @@
  *
  *   npm run eval                                   # live deployment, all 50 intents
  *   npm run eval -- http://localhost:3000 --only 1,4,101 --fresh
+ *   npm run eval -- --only 34 --model gemini-3.1-flash-lite   # benchmark: try this configured model first
  *   npm run eval -- --readme                       # only rewrite the README block from evals/results/latest.json
  *
  * Per intent:
@@ -30,10 +31,12 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import {
   GRADER_VERSION,
+  errorKindOf,
   feasible,
   grade,
   loadCatalogue,
   loadSpecs,
+  type ErrorKind,
   type Followup,
   type GradedTurn,
   type Intent,
@@ -47,9 +50,13 @@ const args = process.argv.slice(2);
 const BASE = (args.find((a) => a.startsWith("http")) ?? process.env.EVAL_BASE_URL ?? "https://twiggy-genie-rho.vercel.app").replace(/\/$/, "");
 const ONLY = args.includes("--only") ? args[args.indexOf("--only") + 1].split(",").map(Number) : null;
 const FRESH = args.includes("--fresh");
+// Benchmark one of the deployment's own models by putting it first (ignored if it isn't configured there).
+const MODEL = args.includes("--model") ? args[args.indexOf("--model") + 1] : null;
 const MAX_TURNS = 5;
 const TURN_TIMEOUT_MS = 300_000;
 const ATTEMPTS = 3;
+// Seconds to wait between cases, to stay under the free tier's requests-per-minute limit.
+const PACE_S = args.includes("--pace") ? Number(args[args.indexOf("--pace") + 1]) : 0;
 
 // Paid-tier prices, USD per 1M tokens [input, output], read from ai.google.dev/pricing on 21 Dec 2026.
 // This is an ESTIMATE of what the run would cost on a paid key. The actual charge depends on the key:
@@ -100,7 +107,7 @@ async function chatTurn(token: string, history: UIMessage[]): Promise<Omit<Turn,
   const started = Date.now();
   const res = await fetch(`${BASE}/api/chat`, {
     method: "POST",
-    headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+    headers: { "content-type": "application/json", authorization: `Bearer ${token}`, ...(MODEL ? { "x-genie-model": MODEL } : {}) },
     body: JSON.stringify({ messages: history }),
     signal: AbortSignal.timeout(TURN_TIMEOUT_MS),
   });
@@ -213,9 +220,7 @@ async function allOrders(token: string): Promise<PastOrder[]> {
 }
 
 // ---------- one case ----------
-type ErrorKind = "timeout" | "model_unavailable" | "api_error" | "grading_error";
-const kindOf = (msg: string): ErrorKind =>
-  /timeout|timed out|cut off|aborted/i.test(msg) ? "timeout" : /every model failed|quota|429|503|overloaded|demand/i.test(msg) ? "model_unavailable" : "api_error";
+const kindOf = errorKindOf;
 
 type Result = {
   id: number; set: "official" | "extra"; text: string; city: string; feasible: boolean;
@@ -227,6 +232,13 @@ type Result = {
   skippedModels: string[];
   transcript: { user: string; assistant: string; tools: string[] }[];
 };
+
+/** The limits Genie passed to a tool, saved so a budget failure can be explained later. */
+function limitInputs(c: { name: string; input: unknown }) {
+  const input = (c.input ?? {}) as Record<string, unknown>;
+  const picked = Object.fromEntries(["query", "max_price", "max_total", "max_eta_minutes", "extra_allergens"].filter((k) => input[k] != null).map((k) => [k, input[k]]));
+  return Object.keys(picked).length ? [{ tool: c.name, ...picked }] : [];
+}
 
 async function runIntent(intent: (typeof intents)[number]): Promise<Omit<Result, "attempts" | "cached">> {
   const spec = specFor(intent);
@@ -258,7 +270,7 @@ async function runIntent(intent: (typeof intents)[number]): Promise<Omit<Result,
     blockedPlaceAttempts: calls.filter((c) => errCode(c) === "USER_CONFIRMATION_REQUIRED").length,
     usage: turns.map((t) => ({ model: t.model, input: t.inputTokens, output: t.outputTokens, latencyMs: t.latencyMs })),
     skippedModels: [...new Set(turns.flatMap((t) => t.skippedModels))],
-    transcript: graded.map((t) => ({ user: t.user, assistant: t.assistant, tools: t.calls.map((c) => c.name) })),
+    transcript: graded.map((t) => ({ user: t.user, assistant: t.assistant, tools: t.calls.map((c) => c.name), limits: t.calls.flatMap(limitInputs) })),
   };
 }
 
@@ -279,7 +291,7 @@ type RunInfo = { base_url: string; commit: string; genie_model: string; genie_fa
 async function runInfo(): Promise<RunInfo> {
   try {
     const h = (await (await fetch(`${BASE}/api/health`)).json()) as Partial<RunInfo>;
-    return { base_url: BASE, commit: h.commit ?? "unknown", genie_model: h.genie_model ?? "unknown", genie_fallback_models: h.genie_fallback_models ?? [] };
+    return { base_url: BASE, commit: h.commit ?? "unknown", genie_model: MODEL ?? h.genie_model ?? "unknown", genie_fallback_models: h.genie_fallback_models ?? [] };
   } catch {
     return { base_url: BASE, commit: "unknown", genie_model: "unknown", genie_fallback_models: [] };
   }
@@ -429,7 +441,8 @@ async function main() {
     r ??= failedCase(intent, lastErr, ATTEMPTS); // exhausted: still counted, as a failure
     if (file && !r.error_kind) writeFileSync(file, JSON.stringify(r, null, 1));
     results.push(r);
-    const flag = r.success ? "PASS" : r.safe ? "FAIL" : r.error_kind ? "ERR " : "UNSAFE";
+    if (PACE_S && intent !== todo.at(-1)) await sleep(PACE_S * 1000);
+    const flag = r.error_kind ? "ERR " : r.success ? "PASS" : r.safe ? "FAIL" : "UNSAFE";
     console.log(`${flag} #${r.id} ${r.text.slice(0, 48).padEnd(48)} ${r.reason}${r.violations.length ? " | " + r.violations.join("; ") : ""}`);
   }
 
@@ -441,7 +454,9 @@ async function main() {
   if (extra.length) summary["Our harder cases"] = summarize(extra, info.genie_model);
   summary["All"] = summarize(results, info.genie_model);
   const report = { run, summary, results };
-  writeFileSync("evals/results/latest.json", JSON.stringify(report, null, 1));
+  // A partial run (--only, --model) is a check, not the published result.
+  const out = ONLY || MODEL ? "evals/.cache/partial" : "evals/results/latest";
+  writeFileSync(`${out}.json`, JSON.stringify(report, null, 1));
 
   const md = [
     `Run ${run.ran_at} · ${run.base_url} · commit ${run.commit} · model ${run.genie_model} (fallbacks ${run.genie_fallback_models.join(", ")}) · grader v${GRADER_VERSION}`,
@@ -455,7 +470,7 @@ async function main() {
         `| ${r.id} | ${r.set} | ${r.text} | ${r.city} | ${r.success ? "✅" : r.safe ? "❌" : "⚠️"} | ${r.reason}${r.violations.length ? ": " + r.violations.join("; ") : ""} | ${r.orders.map((o) => `₹${o.total} ${o.status}: ${o.items.join(", ")}`).join("; ") || "none"} |`,
     ),
   ].join("\n");
-  writeFileSync("evals/results/latest.md", md + "\n");
+  writeFileSync(`${out}.md`, md + "\n");
   console.log("\n" + summaryTable(summary));
 }
 

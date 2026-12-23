@@ -16,16 +16,21 @@ import { dynamicTool, isStepCount, jsonSchema, streamText, wrapLanguageModel, ty
 import { and, eq } from "drizzle-orm";
 import type { DB } from "@/db/client";
 import { orderConfirmations } from "@/db/schema";
+import { budgetFromText } from "@/lib/domain/limits";
+import { applyStatedBudget, tightenCartLimits } from "@/lib/services/cart";
 import { CHALLENGE_TTL_MS } from "@/lib/services/checkout";
 import { getProfile } from "@/lib/services/users";
 import { fetchCityWeather, weatherSuggestion, type WeatherHint } from "@/lib/domain/weather";
 import { buildMcpServer } from "@/mcp/server";
 import { isClearYes } from "./consent";
+import { availableModels, markFailed } from "./model-health";
 
-export const GENIE_MODEL = process.env.GENIE_MODEL ?? "gemini-3.8-flash";
+export const GENIE_MODEL = process.env.GENIE_MODEL ?? "gemini-3.5-flash-lite";
 export const MAX_STEPS = 10;
+/** Different searches allowed per turn. After that Genie must answer with what it found. */
+export const MAX_SEARCHES = 4;
 /** Tried in order when the main model is busy (503), rate limited (429) or failing (5xx). */
-export const FALLBACK_MODELS = (process.env.GENIE_FALLBACK_MODELS ?? "gemini-3.6-flash,gemini-3.5-flash-lite,gemini-3.1-flash-lite")
+export const FALLBACK_MODELS = (process.env.GENIE_FALLBACK_MODELS ?? "gemini-3.1-flash-lite,gemini-3.6-flash,gemini-3.8-flash")
   .split(",")
   .map((m) => m.trim())
   .filter((m) => m && m !== GENIE_MODEL);
@@ -47,7 +52,7 @@ function withoutThinkingLevel<P extends { providerOptions?: Record<string, Recor
  * the same request goes to the next model in FALLBACK_MODELS. `used.id` records
  * which model actually answered, for the eval report.
  */
-const FIRST_CHUNK_TIMEOUT_MS = Number(process.env.GENIE_FIRST_CHUNK_TIMEOUT_MS ?? 20_000);
+const FIRST_CHUNK_TIMEOUT_MS = Number(process.env.GENIE_FIRST_CHUNK_TIMEOUT_MS ?? 10_000);
 
 export class SlowModelError extends Error {
   statusCode = 504; // treated like "busy", so the next model is tried
@@ -103,12 +108,19 @@ export async function startWithDeadline(
 
 /**
  * The model Genie talks to: GENIE_MODEL first; if Google says it is busy
- * (429/5xx) or it gives no answer within 20s, the same request goes to the next
- * model in FALLBACK_MODELS. `used.id` records which model actually answered.
+ * (429/5xx) or it gives no answer within 10s, the same request goes to the next
+ * model in FALLBACK_MODELS, and the failed model is left alone for a while
+ * (model-health.ts). `first` puts one of our own models first, for benchmarks. `used.id` records which model actually answered.
  */
 export type ModelUse = { id: string; skipped: string[] };
 
-export function genieModel(used: ModelUse) {
+/** GENIE_MODEL and its fallbacks, optionally with another one of them first. Unknown names are ignored. */
+export function modelOrder(first?: string | null): string[] {
+  const all = [GENIE_MODEL, ...FALLBACK_MODELS];
+  return first && all.includes(first) ? [first, ...all.filter((m) => m !== first)] : all;
+}
+
+export function genieModel(used: ModelUse, first?: string | null) {
   return wrapLanguageModel({
     model: google(GENIE_MODEL),
     middleware: {
@@ -116,7 +128,7 @@ export function genieModel(used: ModelUse) {
       wrapStream: async ({ params }) => {
         let last: unknown;
         const tried: string[] = [];
-        for (const id of [GENIE_MODEL, ...FALLBACK_MODELS]) {
+        for (const id of availableModels(modelOrder(first))) {
           if (last !== undefined && !isBusy(last)) break;
           try {
             used.id = id;
@@ -127,6 +139,7 @@ export function genieModel(used: ModelUse) {
             tried.push(`${id}: ${status ?? ""} ${(e as Error).message?.slice(0, 80)}`);
             if (!used.skipped.includes(`${id} ${status ?? "?"}`)) used.skipped.push(`${id} ${status ?? "?"}`);
             console.warn(`[genie] ${tried.at(-1)}`);
+            markFailed(id, e);
             last = e;
           }
         }
@@ -151,6 +164,7 @@ export function systemPrompt(
   p: { name: string; city: string; diet: string; allergens: string[]; defaultBudget: number | null },
   now = new Date(),
   weather: WeatherHint | null = null,
+  limits: { max_total: number | null; max_eta_minutes: number | null } = { max_total: null, max_eta_minutes: null },
 ) {
   const ist = now.toLocaleString("en-IN", { timeZone: "Asia/Kolkata", weekday: "long", hour: "numeric", minute: "2-digit" });
   const meal = mealTime(now);
@@ -158,10 +172,15 @@ export function systemPrompt(
   const suggestion = weather
     ? `a ${meal.meal} suggestion that fits the weather (${weather.summary}: ${weather.ideas})`
     : `a ${meal.meal} suggestion (${meal.ideas})`;
+  const saved = [
+    limits.max_total != null ? `total at most ₹${limits.max_total}` : "",
+    limits.max_eta_minutes != null ? `delivery within ${limits.max_eta_minutes} minutes` : "",
+  ].filter(Boolean).join(", ");
   return `You are Genie, the ordering assistant inside the Twiggy food delivery app. Reply in English, unless the user's own latest message is in Hinglish or Hindi; then reply in Hinglish. Be short and friendly.
 
 The user: ${p.name}, delivering in ${p.city}. Diet: ${p.diet}. Allergies: ${p.allergens.length ? p.allergens.join(", ") : "none"}. Usual budget: ${p.defaultBudget ? "₹" + p.defaultBudget : "not set"}. Local time: ${ist} (${meal.meal} time).
-The server already enforces the diet and allergies on every tool. Never suggest a way around them.
+Limits the user set for this order: ${saved || "none"}. They stay until the order is placed.
+The server already enforces the diet, the allergies and these limits on every tool. Never suggest a way around them.
 
 How to decide: ask or act
 - Act when the user named or clearly described food (a dish, cuisine or craving) and the details you need are clear. Search right away; don't ask about things the profile already answers.
@@ -173,11 +192,12 @@ How to decide: ask or act
 
 How to order
 1. Pass the user's stated limits to the tools: "under 300" -> max_price/max_total 300, "in 30 minutes" -> max_eta_minutes 30, "no peanuts" -> extra_allergens ["peanut"], "spicy" -> min_spice 3. A total cap like "under 300" applies to the whole order. Hinglish works the same way: "250 ke andar" = under 250, "meetha" = dessert, "teekha" = spicy (min_spice 3), "halka" = light, "jaldi" = fast.
+   One search is usually enough, and near_misses and blocked_matches already explain what is missing. Never repeat a search with small wording changes; after ${MAX_SEARCHES} searches you must answer with what you have.
 2. Pick dishes only by dish_id from tool results. Prefer the best rated dish that fits; mention price and ETA.
 3. Add to cart, then ALWAYS call preview_order and show its message_for_user (items, total, address, ETA, warnings). Then stop and wait.
 4. Call place_order only when the user's latest message is a clear yes to that preview. "Yes, but make it two" is an edit: change the cart and preview again.
 5. If place_order answers HIGH_VALUE_CONFIRMATION_REQUIRED, show the total and ask the user to confirm again; on their next yes call place_order with confirmation_id and challenge_id.
-6. If a tool refuses (allergy, diet, closed, budget, nothing found), explain the reason in plain words and offer the closest safe alternative from the results. If nothing fits, say so honestly. Never pick a different dish than asked without telling the user.
+6. If a tool refuses (allergy, diet, closed, budget, nothing found), explain the reason in plain words and offer the closest safe alternative from the results. An alternative must still fit every limit the user gave (budget, delivery time, allergies); if none fits, say so instead of going over. "Suggest something else", "anything is fine" or a yes to an alternative never raises the budget. If the user wants to spend more, ask them to say it, for example "increase my budget to ₹200". If nothing fits, say so honestly. Never pick a different dish than asked without telling the user.
 7. "The usual", "same as last time", "order again": call get_past_orders, then reorder with that order_id (it only fills the cart), then preview. If a past dish is not orderable_now, say why and suggest a safe swap. With no past orders, say so and ask what they'd like.
 8. Edits: "make it two" -> update_cart_item with quantity 2. "swap X for something less spicy" -> search with max_spice lower than X, then replace_cart_item. Always preview again after an edit.
 
@@ -221,13 +241,31 @@ async function shownInEarlierTurn(db: DB, userId: string, confirmationId: string
   return true;
 }
 
-export type GenieTurn = { db: DB; userId: string; messages: ModelMessage[]; lastUserText: string };
+/**
+ * Safety net behind applyStatedBudget, for wording its rules don't know ("I've got 150 bucks").
+ * The search filters that are the user's OWN limits for this order. A number counts only
+ * if it is in the user's latest message, so a cap the model made up (for "cheap") is never
+ * saved. "Under 300 each" is a price per dish, not a cap on the total, so it is skipped.
+ */
+export function searchCaps(args: Record<string, unknown>, userText: string): { max_total?: number; max_eta_minutes?: number } {
+  const said = budgetFromText(userText);
+  const numbers = new Set((userText.replace(/(\d),(?=\d)/g, "$1").match(/\d+/g) ?? []).map(Number));
+  // "a 150 dish and a 200 dish": several numbers, so none of them is clearly THE budget.
+  const amounts = [...numbers].filter((n) => n >= 50);
+  const stated = (v: unknown) => (typeof v === "number" && Number.isInteger(v) && v > 0 && numbers.has(v) ? v : undefined);
+  const perDish = /\b(each|apiece|per)\b/i.test(userText);
+  return { max_total: perDish || amounts.length > 1 || (said && said.kind !== "cap") ? undefined : stated(args.max_price), max_eta_minutes: stated(args.max_eta_minutes) };
+}
 
-export async function startGenie({ db, userId, messages, lastUserText }: GenieTurn) {
+export type GenieTurn = { db: DB; userId: string; messages: ModelMessage[]; lastUserText: string; firstModel?: string | null };
+
+export async function startGenie({ db, userId, messages, lastUserText, firstModel }: GenieTurn) {
   const turnStart = new Date();
   // The weather lookup gives up after 1.5 s and runs while the MCP client connects.
   const profile = await getProfile(db, userId);
   const weatherPromise = fetchCityWeather(profile.city).then((w) => weatherSuggestion(w, profile.city));
+  // Save a stated budget from the user's own words before the model runs.
+  const limits = await applyStatedBudget(db, userId, lastUserText);
 
   // Connect an MCP client to our own MCP server (same tools as external clients).
   const server = buildMcpServer(db, userId);
@@ -239,6 +277,7 @@ export async function startGenie({ db, userId, messages, lastUserText }: GenieTu
 
   const tools: ToolSet = {};
   let lastCartVersion: number | null = null;
+  const searches = new Map<string, unknown>(); // this turn's searches and their results
   for (const t of mcpTools) {
     tools[t.name] = dynamicTool({
       description: t.description ?? t.name,
@@ -250,6 +289,16 @@ export async function startGenie({ db, userId, messages, lastUserText }: GenieTu
         // cart version Genie last saw, so it can't apply on top of a changed cart.
         if (t.name === "add_to_cart" || t.name === "reorder") args.request_id ??= `genie_${toolCallId}`;
         if (t.name === "reorder" && lastCartVersion != null) args.expected_cart_version ??= lastCartVersion;
+        // Only the user's real words can raise or reset a limit, whatever the model writes.
+        if (t.name === "set_cart_limits" || t.name === "clear_cart") args.user_request = lastUserText.slice(0, 500);
+        const searchKey = t.name === "search_restaurants" ? JSON.stringify(Object.entries(args).sort()) : null;
+        if (searchKey) {
+          if (searches.has(searchKey)) return searches.get(searchKey); // the same search again: no new query
+          if (searches.size >= MAX_SEARCHES) {
+            return { error: { code: "SEARCH_LIMIT", message: "Enough searches for this turn. Answer now with the results you have, or say that nothing fits." } };
+          }
+          searches.set(searchKey, { error: { code: "SEARCH_LIMIT", message: "This exact search is already running. Use its result." } });
+        }
         if (t.name === "place_order") {
           if (!(await placeOrderAllowed(db, userId, args, lastUserText, turnStart))) {
             return {
@@ -265,6 +314,14 @@ export async function startGenie({ db, userId, messages, lastUserText }: GenieTu
         const res = await client.callTool({ name: t.name, arguments: args });
         const version = (res.structuredContent as { cart_version?: number } | undefined)?.cart_version;
         if (!res.isError && typeof version === "number") lastCartVersion = version;
+        if (t.name === "search_restaurants" && !res.isError) {
+          // Genie passes the user's "under 150" / "in 30 minutes" to the search. Save them on
+          // the cart too (they can only get tighter), so the server still enforces them next
+          // turn, for example when the user accepts an alternative.
+          const saved = await tightenCartLimits(db, userId, searchCaps(args, lastUserText));
+          if (saved != null && lastCartVersion != null) lastCartVersion = saved;
+        }
+        if (searchKey) searches.set(searchKey, res.structuredContent);
         if (res.structuredContent && !res.isError) return res.structuredContent;
         const text = (res.content as { type: string; text?: string }[]).find((c) => c.type === "text")?.text ?? "{}";
         try {
@@ -277,10 +334,10 @@ export async function startGenie({ db, userId, messages, lastUserText }: GenieTu
   }
 
   const weather = await weatherPromise;
-  const used: ModelUse = { id: GENIE_MODEL, skipped: [] };
+  const used: ModelUse = { id: modelOrder(firstModel)[0], skipped: [] };
   const result = streamText({
-    model: genieModel(used),
-    instructions: systemPrompt(profile, new Date(), weather),
+    model: genieModel(used, firstModel),
+    instructions: systemPrompt(profile, new Date(), weather, limits),
     messages,
     tools,
     stopWhen: isStepCount(MAX_STEPS),

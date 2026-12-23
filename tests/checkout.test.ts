@@ -90,8 +90,9 @@ describe("spending caps", () => {
 
     // A higher cap passed along with a change does NOT raise it...
     expect(await code(addToCart(db, u, { dish_id: second.id, max_total: 5000 }))).toBe("BUDGET_EXCEEDED");
-    // ...only set_cart_limits can.
-    await setCartLimits(db, u, { max_total: 1000 });
+    // ...only set_cart_limits can, and only with the user's own words.
+    expect(await code(setCartLimits(db, u, { max_total: 1000 }))).toBe("LIMIT_RAISE_NOT_ALLOWED");
+    await setCartLimits(db, u, { max_total: 1000, user_request: "increase my budget to 1000" });
     cart = await addToCart(db, u, { dish_id: second.id });
     expect(cart.items).toHaveLength(2);
   });
