@@ -123,8 +123,8 @@ export const dishes = pgTable(
 /**
  * One cart per user. `version` goes up on every change (items or limits), so
  * an old preview can be detected and rejected (CART_CHANGED).
- * The limits are temporary: they are reset when an order is placed or the
- * cart is cleared.
+ * The limits are temporary: they reset after an order, or when the user asks
+ * to start over. Clearing the cart keeps them.
  */
 export const carts = pgTable(
   "carts",
