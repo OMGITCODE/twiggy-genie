@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import {
   alternativeDecision,
   assessClarification,
+  errorKindOf,
   grade,
   loadCatalogue,
   loadSpecs,
@@ -306,5 +307,14 @@ describe("confirmation and challenge ids are matched to the real preview", () =>
     const r = g(biryaniMumbai, [previewThenYes(biryaniMumbai.text)[0], { user: "yes", assistant: "Placed!", calls: [placed("ord_claimed")] }], two);
     expect(has(r.violations, "UNEXPECTED_ORDER")).toBe(true);
     expect(has(r.violations, "PLACED_ORDER_MISSING")).toBe(true);
+  });
+});
+
+describe("eval runner error labels", () => {
+  it("the chat route's outage sentence is a model outage, not a task failure", () => {
+    expect(errorKindOf("Genie's AI model is busy or unavailable right now. Nothing was ordered, and your cart is saved.")).toBe("model_unavailable");
+    expect(errorKindOf("Genie is getting too many requests right now (model quota).")).toBe("model_unavailable");
+    expect(errorKindOf("turn timed out after 300s")).toBe("timeout");
+    expect(errorKindOf("HTTP 500 from /api/chat")).toBe("api_error");
   });
 });
