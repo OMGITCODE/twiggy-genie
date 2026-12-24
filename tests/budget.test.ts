@@ -205,7 +205,7 @@ const WITH_400_SAVED: [string, number | null][] = [
   ["Remove the peanuts, my budget is 300", 300],
   ["Don't add peanuts, budget ₹300", 300],
   ["Don't add peanuts budget 300", 300],
-  ["I don't eat eggs, under 300", 300],
+  ["I don't eat onions, under 300", 300],
   ["Ignore the spice limit", 400],
   ["Forget the budget increase", 400],
   ["No need to remove my budget", 400],

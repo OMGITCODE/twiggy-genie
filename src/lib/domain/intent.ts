@@ -26,12 +26,13 @@ const EMOJI = String.raw`[\p{Extended_Pictographic}\u{FE0F}\u{200D}\u{1F3FB}-\u{
 const SPELLING: [RegExp, string][] = [
   [new RegExp(`\\b(no|without|avoid) ?${EMOJI}`, "gu"), "$1 "], // "no 🥜 nuts"
   [new RegExp(EMOJI, "gu"), ", "], // "no nuts 🙏 start over"
+  [/\bwe['’‘]re\b/g, "we are"], // without its apostrophe it would look like the question "were…?"
   [/['’‘"“”*]/g, ""], // "don't" is "dont"
   [/(\d),(?=\d)/g, "$1"], // "1,500" is "1500"
   [/\n+/g, ". "],
   [/\s+/g, " "],
   [/\bw\/o\b/g, "without"],
-  [/ ?\++ ?/g, " and "],
+  [/ ?[+&]+ ?/g, " and "],
   [/\b(budget|limit) [-–—]+ (?=(?:₹|rs\.?|inr)? ?\d)/g, "$1: "], // "budget - 350"
   [/\b(allerg(?:y|ies)) [-–—]+ /g, "$1: "], // "allergies - nuts"
   // Used like a comma: "pizza (no nuts)", "start over — no nuts", "no nuts/eggs". But "₹300-400" is one range.
@@ -44,7 +45,7 @@ export const plain = (text: string) => SPELLING.reduce((said, [from, to]) => sai
 /** Words that can stand before the first real one: "ok so please…". */
 export const OPENERS = "(?:(?:so|and|but|or|also|then|ok|okay|yes|no|hey|hi|hello|genie|please|pls|wait|well|btw|actually|just|now|hmm) )*";
 
-const JOINT = /([,&]| (?:and|but|then|so|because|with|aur|lekin) )/;
+const JOINT = /(,| (?:and|but|then|so|because|with|aur|lekin) )/;
 /** "Without changing my budget" says no, like "don't change my budget". */
 const WITHOUT = "without (?:changing|touching|removing|dropping|losing|clearing|resetting)";
 /** People leave out the comma: "start over dont add peanuts". But "I don't add" and "please don't add" are one part. */
@@ -52,7 +53,7 @@ const MISSING_COMMA = new RegExp(String.raw`\b(?!(?:i|we|you|they|he|she|it|plea
 
 /** Begins like a question. "Can you…" and "do you have…" are polite requests, "do it" and "has to be" are orders. */
 const ASKS = new RegExp(
-  `^${OPENERS}(?:(?:is|are|was|were|does|did|why|how|which|who|where|whats?|kya)\\b|when (?:will|would|is|are|does|do|did|can|could)\\b|` +
+  `^${OPENERS}(?:(?:is|are|am i|was|were|does|did|why|how|which|who|where|whats?|kya)\\b|when (?:will|would|is|are|does|do|did|can|could)\\b|` +
     `(?:can|could|would|should|may|might|has|had) (?:its?|this|that|these|those|they|he|she|the|my|our|your|there|delivery|any\\w*|\\d+)\\b|` +
     `will (?!you|take|pay|have|eat|go|order|be|need|want)\\w+|have you\\b|do you (?:think|know|mean)\\b|(?:do|have) (?:we|i|they|these|those|any\\w*)\\b|any (?:chance|way)\\b)`,
 );
@@ -81,6 +82,9 @@ const INSTRUCTION = new RegExp(
     `increase|raise|reduce|lower|forget|drop|ignore|use|try|take|go|only|no|without|avoid|under|below|max|budget|total|new order)\\b`,
 );
 
+/** "No onions, get me eggs": the second part is not on the list of the first. */
+export const beginsNewThought = (part: string) => OWN_THOUGHT.test(part) || INSTRUCTION.test(part);
+
 function kindOf(clause: string, asked: boolean): Clause["kind"] {
   if (ONLY_A_THOUGHT.test(clause)) return "question";
   const wantsToKnow = clause.match(WANTS_TO_KNOW)?.[1];
@@ -107,7 +111,7 @@ export function clausesOf(text: string): Clause[] {
         const own = kindOf(part, asked);
         const ownThought = OWN_THOUGHT.test(part);
         const instruction = INSTRUCTION.test(part);
-        const joined = /and|with|aur|&/.test(joint);
+        const joined = /and|with|aur/.test(joint);
         // Does the question or the "don't" before this part cover it too?
         const covered = before?.kind === "question" || (before?.kind === "no" && DONT.test(before.text) && !(instruction && NO_TO_FOOD.test(before.text)));
         const continues = !!before && !ownThought && (instruction ? joined && covered : joined || before.kind === "question");
@@ -130,6 +134,10 @@ const POLITE = new RegExp(`^${OPENERS}(?:can|could|will|would|may|shall) (?:you|
 /** Clear enough to loosen a limit or to start over, now. "Remove my budget?", "maybe…", "if I raise it to 500" and "later" are not. */
 export const isClearRequest = (c: Clause) => c.kind === "request" && !UNSURE.test(c.text) && (!c.asked || POLITE.test(c.text));
 
-/** The message without its questions, for rules that read whole phrases. */
-export const withoutQuestions = (text: string) =>
-  clausesOf(text).filter((c) => c.kind !== "question").map((c) => c.joint.replace(/[,&]$/, "$& ") + c.text).join("");
+/** The message without its questions, for rules that read whole phrases. `keep` matches the questions that also tell something. */
+export function withoutQuestions(text: string, keep?: RegExp): string {
+  let told = false;
+  return clausesOf(text)
+    .filter((c) => (told = !!keep?.test(c.text) || (told && c.continues)) || c.kind !== "question")
+    .map((c) => c.joint.replace(/,$/, ", ") + c.text).join("");
+}

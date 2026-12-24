@@ -4,7 +4,7 @@
  * place order) calls checkDishForUser(), so the rule lives in one spot.
  */
 import type { Diet, VegType } from "@/db/schema";
-import { OPENERS, clausesOf, isClearRequest, plain, withoutQuestions, type Clause } from "./intent";
+import { OPENERS, beginsNewThought, clausesOf, isClearRequest, plain, withoutQuestions, type Clause } from "./intent";
 
 export const ALLERGENS = ["dairy", "gluten", "soy", "peanut", "tree_nut", "egg", "shellfish"] as const;
 export type Allergen = (typeof ALLERGENS)[number];
@@ -206,41 +206,112 @@ export function orderDietFromText(text: string): Diet | undefined {
 }
 
 // Clear names of an allergen. "No paneer" is often about one dish, so it doesn't hide everything with dairy.
-const ALLERGEN_NAME = /^(?:dairy|milk|lactose|gluten|wheat|soya?|peanuts?|groundnuts?|tree_nuts?|nuts?|eggs?|shellfish)$/;
-// What can follow it: "no peanuts please", "without dairy under 350". In "no egg curry" the word is part of a dish.
-const AFTER_ALLERGEN = /^(?:please|pls|today|at|ok|okay|thanks|either|in|on|to|into|anywhere|anymore|under|below|within|max|for|with|budget|if|because|since|but|so|then|no|not|dont|do|without|avoid|i|im|my|show|give|get|order|add|only|just)$/;
-const DENIED = /\b(?:not|dont|do not|never|without|nobody|no longer|no one)\b[^,]*$|\bno $/; // "I'm not allergic to", "no nut allergy"
-const AVOIDS = [
-  "allerg(?:ic|y|ies)(?: to| is| are|:)|(?:cant|cannot) (?:eat|have)",
-  // "Don't avoid peanuts" and "no need to avoid" allow them.
-  String.raw`(?<!\b(?:not|dont) )(?:no|without)|(?<!\b(?:not|dont)(?: \w+){0,2} |\bno (?:need|reason) to )(?:avoid|exclude|skip|hold|leave out)|nothing (?:with|containing)|free (?:of|from)`,
-  // "Don't add peanuts", "please do not include", "I don't want", "it should not contain". Not "you don't add peanuts, right?".
-  String.raw`(?:(?<!\b(?:you|they) )dont|(?<!\b(?:you|they) do )not|never|doesnt|shouldnt|mustnt) (?:add|include|put|use|want|contain|have|serve|send|order|(?:give|get)(?: me)?)`,
-].join("|");
-/** "any", "anything with", "a dish that has": words between "no" and the allergen. */
-const BEFORE_ALLERGEN = /^(?:(?:any|the|all) )*(?:(?:anything|something|food|dish|dishes|items?|things?) (?:with|containing|that (?:has|have|contains?)) (?:any )?)?/;
+const ALLERGEN_NAME = /^(?:dairy|milk|lactose|gluten|wheat|soya?|peanuts?|groundnuts?|tree_nuts?|nuts?|cashews?|almonds?|eggs?|shellfish)$/;
+const isKnown = (word: string) => normalizeAllergens([word]).allergens.length > 0;
 
-/** Everything the user says to avoid in this order: "no peanuts", "don't add nuts", "allergic to peanuts and eggs", "gluten free". */
+/** Other ways to write the same thing, so the rules below need to know only one. */
+const spelling = (text: string) =>
+  plain(text)
+    .replace(/\btree[ -]?(nuts?)\b/g, "tree_$1")
+    .replace(/\bground (nuts?)\b/g, "ground$1")
+    .replace(/\beggless\b/g, "egg free")
+    .replace(/\bnon[ -]?dairy\b/g, "no dairy")
+    .replace(/\bco?eliac\b/g, "gluten intolerant")
+    .replace(/:(?=\w)/g, ": ")
+    .replace(/(allerg[^.!?;]*)[.!;]+ (?=(?:and|also|plus)\b)/g, "$1, "); // "I'm allergic to nuts. Also eggs."
+
+// ---- A list that stands AFTER its word: "no nuts or eggs", "allergic to both nuts and eggs" ----
+
+const LIST_JOINT = /,|\b(?:and|or|nor|aur|plus|as well as|but also)\b/;
+/** Small words before an allergen. They don't change what is meant: "both nuts", "also to eggs", "traces of nuts", "a dish that has nuts". */
+const BEFORE_ALLERGEN = new RegExp(
+  "^(?:(?:both|either|also|even|to|an?|any|all|the|most|other|raw|cows|(?:my|our|his|her) \\w+ to|reactions? to|(?:kind|type|sort|trace)s? of|" +
+    "(?:anything|something|(?:food|thing|item|dish|dishe|one)s?) (?:with|like|containing|that (?:has|have|contains?))) )+",
+);
+/** The plural is always the food itself: "no peanuts…". "Egg" can also begin the name of a dish: "no egg curry". */
+const NEVER_A_DISH = /^(?:dairy|gluten|lactose|shellfish|\w+s)$/;
+/** So after "egg" only a small word shows that the egg itself is meant: "no egg please", "no egg at all", "no egg due to allergy". */
+const AFTER_ALLERGEN = new RegExp(
+  "^(?:please|pls|thanks|ok|okay|today|tonight|at|whatsoever|period|ever|even|either|too|also|anywhere|anymore|is|in|on|to|into|of|for|with|under|below|within|max|budget|" +
+    "if|as|due|because|since|but|so|then|no|not|dont|do|without|avoid|i|im|my|its|show|give|get|order|add|only|just|products?|items?|dishes|oil)$",
+);
+/** These words after an allergen don't end the list: "no nuts at all, or eggs". */
+const EMPHASIS = /^(?:whatsoever|at all|ever|either|too|even traces?|of any (?:kind|type|sort))$/;
+/** The end of the list says yes to something: "allergic to nuts, eggs are fine". With "or" it is still a no: "no onion, egg or milk ok?" */
+const LIKED = /(?:, (?:(?!,| or ).)*?|\band (?:(?!,| or ).)*?\b(?:is|are) )(?<!\b(?:not|isnt|arent) )\b(?:fine|ok|okay|good|allowed|only)\b.*$/;
+/** Begins something else: "no onions, extra cheese", "no onions, 2 eggs", "no thanks, eggs please". */
+const ENDS_LIST = /^(?:\d|(?:no|not|neither|with|just|extra|more|some|it|this|that|them|too|much|thanks?|problems?|issues?|worries|rush|hurry|allerg\w*|restrictions?|preferences?|limits?|changes?)\b)/;
+
+/** `strong` words like "allergic to" also count for prawns and paneer, whatever follows them. */
+function listAfter(words: string, strong: boolean): string[] {
+  const found: string[] = [];
+  const items = words.split(/\bbut\b(?! also)/)[0].replace(LIKED, "").split(LIST_JOINT);
+  for (const [i, item] of items.map((it) => it.trim().replace(BEFORE_ALLERGEN, "")).filter(Boolean).entries()) {
+    const [word, ...rest] = item.split(/\s+/);
+    const theFoodItself = !rest.length || AFTER_ALLERGEN.test(rest[0]) || (i === 0 && (strong || NEVER_A_DISH.test(word)));
+    if ((strong ? isKnown(word) : ALLERGEN_NAME.test(word)) && theFoodItself) {
+      found.push(word);
+      if (rest.length && !EMPHASIS.test(rest.join(" "))) break;
+    } else if (rest.length > 1 || ENDS_LIST.test(item) || beginsNewThought(item)) {
+      break; // "no onion, garlic or eggs" goes on after the onion. "No nuts, get me eggs" ends after the nuts.
+    }
+  }
+  return found;
+}
+
+// ---- A list that stands BEFORE its word: "nut and gluten free", "a nut and an egg allergy" ----
+
+const LISTED_WORD = String.raw`(?:(?:an?|the) )?\w+-?`;
+const LIST = String.raw`\b((?:${LISTED_WORD}(?:, and |, or |, | and | or | aur ))*${LISTED_WORD})`;
+/** In "curry with eggs and dairy free" the eggs are wanted. */
+const FREE = new RegExp(String.raw`(?<!\b(?:with|add|extra|love|like|\d+) )${LIST} ?free\b`, "g");
+/** Also "lactose intolerant" and "peanuts aur dairy se allergy hai", but not "se allergy nahi hai". */
+const HAS_ALLERGY = new RegExp(String.raw`${LIST} ?(?:se |ki )?(?:allerg(?:y|ies|ic)|intoleran(?:t|ce))\b(?! nahi)`, "g");
+const NO_ALLERGY = /\bno (?:(?:\w+, )*\w+,? or )?\w+ (?:allerg(?:y|ies)|intolerances?)\b/g;
+const wordsOf = (list: string) => list.split(LIST_JOINT).map((item) => item.trim().replace(/^(?:an?|the) |-$/g, ""));
+
+// ---- The words that say "I avoid this" ----
+
+const ALLERGIC_TO = /\b(?:allerg(?:ic|y|ies)|intoleran(?:t|ce)|sensitiv(?:e|ity))(?: to| is| are| includes?|(?<=allergic)(?! (?:and|or)\b)|(?=:)):? /g;
+/** "I'm not allergic to…". A "not" in another part doesn't count: "I don't eat meat and I'm allergic to nuts". */
+const isDenied = (before: string) =>
+  /\b(?:(?:not|dont|never)(?! (?:only|forget|ignore)\b)|isnt|arent|wasnt|doesnt|didnt|without|nobody|no one|none|neither|no longer)\b/.test(before.split(/,|\b(?:and|but|so|because)\b/).at(-1)!);
+
+const CANNOT_EAT = /\b(?:cant|cannot) (?:eat|have|take|tolerate|digest) /g;
+const AVOIDS = new RegExp(
+  String.raw`\b(?:` +
+    [
+      // "Don't avoid peanuts" and "no need to avoid" allow them.
+      String.raw`(?<!\b(?:not|dont) )(?:no|without)|(?<!\b(?:not|dont)(?: \w+){0,2} |\bno (?:need|reason) to )(?:avoid(?:ing)?|exclud(?:e|ing)|skip|hold|leave out)`,
+      String.raw`nothing (?:with|containing|that (?:has|contains))|free (?:of|from)|not(?= even)`,
+      // "Don't add peanuts", "please do not include", "I don't eat", "it should not contain". Not "you don't add peanuts, right?".
+      String.raw`(?:(?<!\b(?:you|they) )dont|(?<!\b(?:you|they) do )not|never|doesnt|shouldnt|mustnt) (?:add|include|put|use|want|contain|have|serve|send|order|eat|(?:give|get)(?: me)?)`,
+    ].join("|") + ") ", "g");
+
+/** "Is this safe if I'm allergic to nuts?" is a question, but it also tells an allergy. */
+const TELLS_ALLERGY = /\b(?:im|i am|we are|hes|he is|shes|she is|(?:my|our) \w+(?: is)?) (?:\w+ )?allergic to\b/;
+
+/** Everything the user says to avoid in this order: "no peanuts", "don't add nuts", "allergic to both peanuts and eggs", "nut and gluten free". */
 export function avoidedAllergens(text: string): Allergen[] {
   const found: string[] = [];
-  const known = (word: string) => normalizeAllergens([word]).allergens.length > 0;
-  for (const sentence of withoutQuestions(plain(text).replace(/\btree[ -]?(nuts?)\b/g, "tree_$1")).split(/[.!?;]+/)) {
-    for (const m of sentence.matchAll(/\b(\w+)[ -]free\b/g)) if (ALLERGEN_NAME.test(m[1])) found.push(m[1]);
-    for (const m of sentence.matchAll(/((?:\w+(?:, and |, | and | or ))*\w+) allerg(?:y|ies)\b/g))
-      if (!DENIED.test(sentence.slice(0, m.index))) found.push(...m[1].split(/, and |, | and | or /).filter(known));
-    for (const m of sentence.matchAll(new RegExp(String.raw`\b(${AVOIDS}) `, "g"))) {
-      if (m[1].startsWith("allerg") && DENIED.test(sentence.slice(0, m.index))) continue;
-      const strong = /^(?:allerg|can)/.test(m[1]); // then "prawns" or "paneer" counts too
-      // Read the list item by item, and stop at the first other thing: "no peanuts and egg curry" wants the curry.
-      for (const item of sentence.slice(m.index + m[0].length).split(/,(?: and| or)?|&|\b(?:and|or|aur)\b/)) {
-        if (!item.trim()) continue; // "nuts and/or eggs", "nuts (peanuts), eggs"
-        const [word, next] = item.trim().replace(BEFORE_ALLERGEN, "").split(/\s+/);
-        const clear = !next || AFTER_ALLERGEN.test(next);
-        if (strong ? !known(word) : !ALLERGEN_NAME.test(word) || !clear) break;
-        found.push(word);
-        if (next) break;
-      }
+  for (const said of withoutQuestions(spelling(text), TELLS_ALLERGY).split(/[.!?;]+/)) {
+    for (const [, list] of said.matchAll(FREE)) found.push(...wordsOf(list).filter((word) => ALLERGEN_NAME.test(word)));
+    // A denied allergy is taken out, so "I don't have a nut allergy" isn't read as "don't have nuts" below.
+    const sentence = said.replace(NO_ALLERGY, "").replace(HAS_ALLERGY, (match, list: string, at: number, all: string) => {
+      const words = wordsOf(list);
+      if (!isKnown(words.at(-1)!)) return match;
+      if (isDenied(all.slice(0, at)) && (!list.includes(",") || /\b(?:and|or)\b[^,]*$/.test(list))) return "";
+      found.push(...words.filter(isKnown));
+      return match;
+    });
+    const after = (m: RegExpExecArray) => sentence.slice(m.index + m[0].length);
+    for (const m of sentence.matchAll(ALLERGIC_TO)) {
+      // "I'm not allergic to nuts, only to eggs" still names one.
+      const list = isDenied(sentence.slice(0, m.index)) ? (after(m).split(/\b(?:but|only|just) /)[1] ?? "") : after(m);
+      found.push(...listAfter(list, true));
     }
+    for (const m of sentence.matchAll(CANNOT_EAT)) found.push(...listAfter(after(m), true));
+    for (const m of sentence.matchAll(AVOIDS)) found.push(...listAfter(after(m), false));
   }
   return normalizeAllergens(found).allergens;
 }
