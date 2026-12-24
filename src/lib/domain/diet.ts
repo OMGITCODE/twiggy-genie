@@ -382,6 +382,19 @@ const ASKS_ABOUT_ALLERGY = new RegExp(
   String.raw`\b(?:(?:do|does) (?:i|we|he|she|they|anyone|(?:my|our) \w+) have|what(?:s| is| are)) ${LIST} (?:allerg(?:y|ies)|intolerances?)(?=\W*$| (?:on|in|saved|listed|set)\b)|` +
   String.raw`\b(?:(?:is|are) there|if theres?(?: is| are)?|any|whats?(?: is| are)?|wheres?(?: is| are)?|show|see|read|check|find|(?:do|does|which)(?: \w+){1,3}? (?:have|has))(?: (?:me|us|the|an?|any|your|their))*(?: \w+)?? ${LIST} (?:allerg(?:y|ies)|intolerances?) ${NOTE}\b`, "g");
 
+/** What such a text may hold: "anything", "any information on the menu", "a warning". */
+const SAYS_THINGS = String.raw`(?: (?:anything|something|much|more|any|an?|mention|info(?:rmation)?|details?|warnings?|notes?|notices?|(?:on|in) (?:the|its) \w+))*`;
+/**
+ * "Does it say anything about a peanut allergy?" asks what a text says, so it tells no allergy either. Only when this question is the
+ * whole message, and it isn't about a person: "…about my peanut allergy?" and "…about a peanut allergy? I have one" still tell one.
+ */
+const ONLY_ASKS_WHAT_IT_SAYS = new RegExp(
+  String.raw`^\W*${OPENERS}(?:(?:can|could|would) you )?(?:please )?(?:(?:check|see|confirm|tell me|let me know|i (?:want|need|would like) to know) )?` +
+  String.raw`(?:(?:(?:what |if |whether )?(?:does|do|did|has|have)|what|if|whether) (?:it|they|you|(?:the|this|that|your)(?: \w+){1,3}?) (?:say|says|said|mentions?|states?|have|has|got)|(?:(?:if|whether) )?(?:is there|are there|theres?(?: is| are)?))` +
+  String.raw`${SAYS_THINGS} (?:about|of|regarding) (?:(?:an?|any|being|having) )*(?!(?:the|my|our|your|his|her|their)\b)(?:${LIST} (?:allerg(?:y|ies)|intolerances?)|allerg(?:y|ies|ic) to ${LIST})` +
+  String.raw`(?: (?:on|in) (?:the|this|its|your) \w+| anywhere| at all| please)*\W*$`,
+);
+
 /** The words that say whose allergy it is. A "don't" belongs to them, so that "I don't have a nut allergy" is still read as a no. */
 const WHOSE = [
   "im|i am|we are|hes|he is|shes|she is|theyre|they are|whos|who (?:is|are)|being",
@@ -398,9 +411,49 @@ const TELLS_ALLERGY = new RegExp(
 
 /** What the message tells: everything but its questions, and from a question the part that begins with "my allergy", "I have…" or "I'm allergic". */
 function toldIn(text: string): string {
-  const said = spelling(text).replace(ASKS_ABOUT_ALLERGY, "");
+  const said = spelling(text).replace(ONLY_ASKS_WHAT_IT_SAYS, "").replace(ASKS_ABOUT_ALLERGY, "");
   const inQuestions = questionsOf(said).map((question) => question.slice(question.match(TELLS_ALLERGY)?.index ?? question.length));
   return [withoutQuestions(said), ...inQuestions].join(". ");
+}
+
+// ---- "Does this contain peanuts? I'm allergic": the question names the food, the rest tells the allergy ----
+
+const WHO = String.raw`(?:i|we|he|she|they|someone|(?:my|our) \w+)`;
+const IT = "(?:it|this|that|them|these|those|both|one|either|any)(?: of (?:them|these|those))?";
+const THOUGHT_ENDS = String.raw`(?=\W*$|[,.!?;]| (?:so|and|but|because|please|pls|today|do|does|is|are|can|could)\b)`;
+/** An allergy that doesn't say to what: "I'm allergic", "my son is allergic to them", "I have an allergy", "I can't have it". */
+const UNNAMED_ALLERGY = new RegExp(
+  String.raw`\b(?:(?:im|hes|shes|theyre|${WHO} (?:am|is|are)) (?:(?!(?:not|no|never)\b)\w+ )?allergic(?: to ${IT})?|` +
+  String.raw`(?<!\b(?:do|does) )(?:ive|${WHO} (?:have|has))(?: got)? an? (?:(?:bad|severe|serious|strong|real|food) )*allergy(?: to ${IT})?|` +
+  String.raw`${WHO} (?:(?:really|just|also|still) )?(?:(?:cant|cannot) (?:eat|have|take|tolerate|digest)|(?:dont|do not|doesnt|never) eat) ${IT})${THOUGHT_ENDS}`,
+);
+/** "Is there a peanut allergy warning? I have one." */
+const HAS_IT = new RegExp(String.raw`(?<!\b(?:do|does) )\b(?:ive|${WHO} (?:have|has))(?: got)? (?:it|that|one)${THOUGHT_ENDS}`);
+
+/** The allergens that the questions in `text` are about. "Do you have egg fried rice?" asks for a dish, so it names none. */
+function askedAbout(text: string): string[] {
+  const questions = [...questionsOf(text), ...(text.match(/[^.!?;]+\?/g) ?? [])];
+  return questions.flatMap((question) => {
+    const words = question.split(/\W+/).filter(Boolean);
+    return words.filter((word, i) => {
+      const next = words[i + 1];
+      if (!isKnown(word) || /^(?:contains?|have|has|comes?)$/.test(next ?? "")) return false; // "does the paneer contain nuts?" is about the nuts
+      return !next || NEVER_A_DISH.test(word) || AFTER_ALLERGEN.test(next) || /^(?:and|or|n|aur|free|allerg\w*)$/.test(next);
+    });
+  });
+}
+
+/** What an unnamed allergy is about: the questions before it, or the ones after it if nothing else is named. */
+function unnamedAllergy(text: string, namesOne: boolean): string[] {
+  const said = spelling(text);
+  const match = said.match(UNNAMED_ALLERGY) ?? (/\ballerg/.test(said) ? said.match(HAS_IT) : null);
+  if (!match) return [];
+  const before = said.slice(0, match.index);
+  const sentence = before.split(/[.!?;]+/).at(-1)!;
+  // "I don't think I'm allergic" denies it, and "no peanuts, I'm allergic" has named it already.
+  if (isDenied(sentence) || withoutQuestions(sentence).split(/\W+/).some((word) => word && isKnown(word))) return [];
+  const asked = askedAbout(before);
+  return asked.length || namesOne ? asked : askedAbout(said.slice(match.index! + match[0].length));
 }
 
 /** Everything the user says to avoid in this order: "no peanuts", "don't add nuts", "allergic to both peanuts and eggs", "nut and gluten free". */
@@ -425,5 +478,6 @@ export function avoidedAllergens(text: string): Allergen[] {
     for (const m of sentence.matchAll(CANNOT_EAT)) found.push(...listAfter(after(m), true));
     for (const m of apart(sentence).matchAll(AVOIDS)) found.push(...listAfter(apart(after(m)), false));
   }
+  found.push(...unnamedAllergy(text, found.length > 0));
   return normalizeAllergens(found.map(allergenIn)).allergens;
 }
