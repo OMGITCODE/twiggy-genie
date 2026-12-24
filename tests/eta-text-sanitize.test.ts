@@ -23,6 +23,18 @@ describe("text search", () => {
     expect(queryTokens("order 10 paneer biryanis please")).toEqual(["10", "paneer", "biryani"]);
     expect(queryTokens("something spicy")).toEqual([]);
   });
+  // Genie's own ideas use these words ("an evening snack", "Chinese starters"), so its model searches for them too.
+  it.each([
+    ["snacks", []],
+    ["evening snacks", []],
+    ["veg meals", []],
+    ["late-night comfort food", []],
+    ["Chinese starters", ["chinese"]],
+    ["paneer starter", ["paneer"]],
+    ["a warm biryani", ["biryani"]],
+  ])('"%s" describes the food, so only %j is searched for', (query, names) => {
+    expect(queryTokens(query)).toEqual(names);
+  });
   it("matches phrases higher than loose word matches", () => {
     expect(matchScore("Egg Fried Rice", queryTokens("egg fried rice"))).toBe(3);
     expect(matchScore("Schezwan Fried Rice", queryTokens("fried rice"))).toBe(3);

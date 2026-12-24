@@ -144,6 +144,15 @@ describe("a filter the user never asked for", () => {
     expect(res.message).toContain("without it");
   });
 
+  it.each(["Jain snacks gluten free", "gluten free jain starters"])('"%s" finds the same as "jain food, gluten free" (eval case #23)', async (query) => {
+    const userId = await makeUser({ diet: "veg", city: "Pune" });
+    const asked = await searchRestaurants(db, userId, { query: "jain food, gluten free" });
+    const res = await searchRestaurants(db, userId, { query });
+    expect(asked.total_matches).toBeGreaterThan(0);
+    expect(res.total_matches).toBe(asked.total_matches);
+    expect(res.no_match).toBeUndefined();
+  });
+
   it("is not blamed when nothing fits without it either", async () => {
     const res = await searchRestaurants(db, await vegetarian(), { ...spicy, max_price: 20, cuisine: "Biryani" });
     expect(res.total_matches).toBe(0);
