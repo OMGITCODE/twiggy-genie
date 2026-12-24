@@ -181,16 +181,33 @@ const dietNamed = (words: string) => (["jain", "veg", "eggetarian"] as const).fi
 
 /** The diet named in a search: "veg biryani" is veg. "Veg or chicken biryani" and "non-veg biryani" are not limited. */
 export function requestedDiet(text: string): Diet | undefined {
-  const t = withoutQuestions(dietWords(text));
-  return animalFood(t, avoidedAllergens(text)) ? undefined : dietNamed(t);
+  const words = dietWords(text);
+  const t = withoutQuestions(words);
+  return animalFood(t, avoidedAllergens(text)) ? undefined : (dietNamed(t) ?? firstMatch(MY_DIET, questionsOf(words)));
 }
 
-const ORDER_DIET = [
-  String.raw`\b${DIET} (?:food|meals?|lunch|dinner|breakfast|snacks?|khana|party|order)\b`,
-  // "Only veg today", but not "only a veg burger": after the diet the sentence ends or talks about something else.
-  String.raw`\b(?:only|strictly|pure|sirf|all|everything|im|i am|i eat|were|we are|we eat)(?: (?:should|must|be|is|a|only|all|strictly|pure))* ${DIET}(?=\W*$|[.,!?;]| (?:today|tonight|please|pls|for|this|and|but|because|since|with|without|under|below|within|in)\b)`,
-  String.raw`\b${DIET} only\b`,
+// "Only veg today", but not "only a veg burger": after the diet the sentence ends or talks about something else.
+const DIET_ENDS = String.raw`(?=\W*$|[.,!?;]| (?:today|tonight|please|pls|for|this|and|but|because|since|with|without|under|below|within|in)\b)`;
+const SMALL_WORDS = "(?: (?:should|must|be|is|an?|only|all|strictly|pure))*";
+
+/** The user's own diet. It also counts inside a question: "is this ok given that I'm vegetarian?", "…given my Jain diet?" Not "who said I'm vegetarian?" */
+const MY_DIET = [
+  String.raw`(?<!\b(?:think|says?|said|assume)(?: that)? )\b(?:im|i am|were|we are|as an?|being)${SMALL_WORDS} ${DIET}(?:${DIET_ENDS}| (?:person|family)\b)`,
+  String.raw`(?<!\b(?:do|did|can|could|should) )\b(?:i|we)(?: \w+)? eat${SMALL_WORDS} ${DIET}(?:${DIET_ENDS}| (?:food|meals?|dishes)\b)`,
+  String.raw`\b(?:my|our|(?:im|i am|we are) on|(?:i|we)(?: \w+)? (?:follow|have|keep))(?: (?:an?|the|strict|pure|strictly|only))* ${DIET} diet\b`,
+  String.raw`\b(?:my|our) diet is${SMALL_WORDS} ${DIET}\b`,
 ].map((pattern) => new RegExp(pattern));
+
+const ORDER_DIET = [
+  new RegExp(String.raw`\b${DIET} (?:food|meals?|lunch|dinner|breakfast|snacks?|khana|party|order)\b`),
+  new RegExp(String.raw`\b(?:only|strictly|pure|sirf|all|everything)${SMALL_WORDS} ${DIET}${DIET_ENDS}`),
+  new RegExp(String.raw`\b${DIET} only\b`),
+  ...MY_DIET,
+];
+
+/** The diet that the first fitting pattern finds in one of the texts. */
+const firstMatch = (patterns: RegExp[], texts: string[]) =>
+  patterns.flatMap((pattern) => texts.map((t) => t.match(pattern)?.[1])).find(Boolean) as Diet | undefined;
 
 /**
  * A diet for the WHOLE order: "only veg today", "we are vegetarian", "Jain food please".
@@ -198,11 +215,8 @@ const ORDER_DIET = [
  */
 export function orderDietFromText(text: string): Diet | undefined {
   if (!requestedDiet(text)) return undefined;
-  const t = withoutQuestions(dietWords(text));
-  for (const pattern of ORDER_DIET) {
-    const said = t.match(pattern)?.[1];
-    if (said) return said as Diet;
-  }
+  const words = dietWords(text);
+  return firstMatch(ORDER_DIET, [withoutQuestions(words)]) ?? firstMatch(MY_DIET, questionsOf(words));
 }
 
 // Clear names of an allergen. "No paneer" is often about one dish, so it doesn't hide everything with dairy.

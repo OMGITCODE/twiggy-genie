@@ -78,8 +78,8 @@ or "but" (a dash, a bracket, a slash or an emoji counts like a comma), and calls
 (`statedLimits`), changing one (`asksToRaiseBudget`, `asksToRelaxEta`, `asksForDiet`), starting over
 (`asksToStartOver`) and the limits Genie's own search may save (`searchCaps`). Two rules follow from it:
 
-1. A limit is **saved** from everything except questions. An allergy is saved from a question too, if the question tells
-   whose it is: "is this safe given my nut allergy?" Only that part of the question is read.
+1. A limit is **saved** from everything except questions. The user's own allergy and diet are saved from a question too:
+   "is this safe given my nut allergy?", "is this okay given that I'm vegetarian?" Only that part of the question is read.
 2. A limit gets **looser**, or the order starts over, only on a clear request. When in doubt the limit stays, and
    Genie asks once more.
 

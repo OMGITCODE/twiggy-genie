@@ -144,6 +144,38 @@ describe("a diet for the whole order", () => {
   it.each(["Add a veg biryani and a chicken biryani", "I don't want veg, give me chicken", "Is this Jain?", "Is this veg food?", "Anything veg on this menu?", "One veg thali and one mutton curry",
     "Order me a veg pizza", "Make the burger veg", "Only one veg burger", "A veg meal and egg fried rice", "Not only veg"])("is not read from: %s", (text) => expect(orderDietFromText(text)).toBeUndefined());
 
+  // From the last review: the user's own diet counts inside a question too, like an allergy does (allergens-in-text.test.ts).
+  it.each([
+    ["Is this okay given that I'm vegetarian?", "veg"],
+    ["Is this suitable for me given my Jain diet?", "jain"],
+    ["Is this safe for me given that I'm Jain?", "jain"],
+    ["Is this ok for my vegetarian diet?", "veg"],
+    ["Is this fine since we only eat veg food?", "veg"],
+    ["Is this okay for me as a vegetarian?", "veg"],
+    ["Is this ok, given that I follow a strict Jain diet?", "jain"],
+    ["Is this okay for us, we are a Jain family?", "jain"],
+    ["Does this suit my eggetarian diet?", "eggetarian"],
+    ["Is the chicken biryani okay if I'm vegetarian?", "veg"],
+    ["I follow a Jain diet", "jain"], // the same words without a question
+    ["My diet is vegetarian", "veg"],
+  ] as const)("is read from the user's own diet: %s", (text, diet) => {
+    expect(orderDietFromText(text)).toBe(diet);
+    expect(dietNeeded(text)).toBeUndefined();
+  });
+
+  it.each(["Is this suitable for vegetarians?", "Is this for my vegetarian friend?", "My friend follows a Jain diet", "Am I vegetarian?", "Is my order only veg?", "Who said I'm vegetarian?", "Why do you think I'm vegetarian?",
+    "Is this ok if I'm not vegetarian?", "Is this ok given that I'm non-vegetarian?", "Should I eat only veg today?"])("is not read from: %s", (text) => expect(orderDietFromText(text)).toBeUndefined());
+
+  it.each([["Is this okay given that I'm vegetarian?", "veg"], ["Is this suitable for me given my Jain diet?", "jain"]])("%s: chicken is refused, until the user asks for it", async (text, diet) => {
+    const { says, call, saved, limits } = await person();
+    expect(await limits()).toMatchObject({ diet: "nonveg" });
+    await says(text);
+    expect(await saved()).toMatchObject({ orderDiet: diet });
+    expect((await call("add_to_cart", { dish_id: chicken.id })).code).toBe("DIET_CONFLICT");
+    await says("Add a chicken biryani for my friend");
+    expect((await call("add_to_cart", { dish_id: chicken.id })).code).toBe("OK");
+  });
+
   it("a mixed order keeps its chicken", async () => {
     const { says, call, limits } = await person();
     for (const t of ["Add a veg biryani and a chicken biryani", "Is this Jain?", "I don't want veg, give me chicken"]) await says(t);
