@@ -85,8 +85,8 @@ async function loadCity(db: DB, city: string) {
   return { rs, byRestaurant };
 }
 
-/** Words around something to avoid: "no nuts", "tree nut free", "I'm allergic to milk" ("I'm" is read as "i m"). */
-const AVOIDING = /^(?:no|not|without|avoid|free|tree|m|allerg\w*)$/;
+/** Words around something to avoid: "no nuts at all", "tree nut free", "I'm allergic to both nuts and milk" ("I'm" is read as "i m"). */
+const AVOIDING = /^(?:no|not|without|avoid|free|tree|m|both|either|also|even|trace|any|at|all|whatsoever|due|allerg\w*|intolerant)$/;
 
 /**
  * "Gluten free veg pizza" looks for a pizza. The diet and what to avoid are filters, so they tighten the
@@ -124,7 +124,7 @@ export async function searchRestaurants(db: DB, userId: string, params: SearchPa
   type Hit = { r: Restaurant; score: number; matches: DishView[] };
   const hits: Hit[] = [];
   const blocked: BlockedMatch[] = [];
-  const nearMisses: NearMiss[] = [];
+  const nearMisses: { dish: NearMiss; over: number }[] = [];
   const closedMatches: { restaurant_id: string; name: string }[] = [];
   let queryMatchedSomething = false;
 
@@ -161,16 +161,17 @@ export async function searchRestaurants(db: DB, userId: string, params: SearchPa
       }
 
       const view = dishView(d, r, user);
-      const breaks: string[] = [];
-      if (priceCap != null && d.price > priceCap) breaks.push(`price ₹${d.price} is over ₹${priceCap}`);
-      if (etaCap != null && view.eta_minutes > etaCap) breaks.push(`arrives in ${view.eta_minutes} min, over ${etaCap} min`);
-      if (params.min_spice != null && d.spiceLevel < params.min_spice) breaks.push(`spice ${d.spiceLevel} is below ${params.min_spice}`);
-      if (params.max_spice != null && d.spiceLevel > params.max_spice) breaks.push(`spice ${d.spiceLevel} is above ${params.max_spice}`);
+      // Which limits it breaks, and by how much: `over` 0.2 is 20% too expensive or too late, or one of five spice levels off.
+      const breaks: { why: string; over: number }[] = [];
+      if (priceCap != null && d.price > priceCap) breaks.push({ why: `price ₹${d.price} is over ₹${priceCap}`, over: d.price / priceCap - 1 });
+      if (etaCap != null && view.eta_minutes > etaCap) breaks.push({ why: `arrives in ${view.eta_minutes} min, over ${etaCap} min`, over: view.eta_minutes / etaCap - 1 });
+      if (params.min_spice != null && d.spiceLevel < params.min_spice) breaks.push({ why: `spice ${d.spiceLevel} is below ${params.min_spice}`, over: (params.min_spice - d.spiceLevel) / 5 });
+      if (params.max_spice != null && d.spiceLevel > params.max_spice) breaks.push({ why: `spice ${d.spiceLevel} is above ${params.max_spice}`, over: (d.spiceLevel - params.max_spice) / 5 });
       if (breaks.length === 0) {
         matches.push(view);
         bestDishScore = Math.max(bestDishScore, dishScore);
       } else if (breaks.length === 1) {
-        nearMisses.push({ ...view, restaurant_id: r.id, restaurant_name: r.name, breaks });
+        nearMisses.push({ dish: { ...view, restaurant_id: r.id, restaurant_name: r.name, breaks: [breaks[0].why] }, over: breaks[0].over });
       }
     }
 
@@ -235,7 +236,7 @@ export async function searchRestaurants(db: DB, userId: string, params: SearchPa
     results,
     // The extras below only appear when nothing matched, to explain why.
     ...(showExtras && blocked.length ? { blocked_matches: blocked.slice(0, 5) } : {}),
-    ...(showExtras && nearMisses.length ? { near_misses: nearMisses.sort(dishOrder).slice(0, 3) } : {}),
+    ...(showExtras && nearMisses.length ? { near_misses: closest(nearMisses).slice(0, 3) } : {}),
     ...(showExtras && closedMatches.length ? { closed_matches: closedMatches.slice(0, 3) } : {}),
     ...(noMatch ? { no_match: { code: "NO_MATCHING_RESTAURANT", query: params.query, did_you_mean: didYouMean } } : {}),
     message: searchMessage(hits.length, blocked.length, nearMisses.length, closedMatches.length, noMatch, fitWithoutFilter),
@@ -244,14 +245,19 @@ export async function searchRestaurants(db: DB, userId: string, params: SearchPa
 
 function searchMessage(found: number, blocked: number, near: number, closed: number, noMatch: boolean, fitWithoutFilter: number): string {
   if (found > 0) return `Found ${found} restaurant(s) with dishes that fit all the user's rules. Use dish_id values with add_to_cart.`;
-  if (noMatch) return "Nothing in the user's city matches that name. Ask the user which restaurant or dish they meant (see did_you_mean). Do not guess.";
+  if (noMatch) {
+    return (
+      "Nothing in the user's city matches that name. If they named a restaurant, ask which one they meant (see did_you_mean). If they named a dish, say that it isn't available and search once without the name, to offer one dish that is. " +
+      "A suggestion is not what they asked for: never open it, add from it or order from it until they choose it or leave the choice to you."
+    );
+  }
   const parts = [
     fitWithoutFilter
       ? `The cuisine or rating filter hides every match: ${fitWithoutFilter} restaurant(s) fit all the user's rules without it. Search again without it. If the user asked for that cuisine or rating, say that it has nothing for them, and let them choose something else.`
       : "No dish fits every rule.",
   ];
   if (blocked) parts.push("Some requested dishes are blocked by the user's allergies or diet (blocked_matches): explain this and never order them.");
-  if (near) parts.push("near_misses break exactly one of the user's limits: you may suggest one, but ask before relaxing any limit.");
+  if (near) parts.push("near_misses break exactly one of the user's limits, the closest first: you may name one with its price, but ask before relaxing any limit.");
   if (closed) parts.push("Some matching restaurants are closed right now and cannot take orders.");
   return parts.join(" ");
 }
@@ -264,6 +270,15 @@ function describeRules(ctx: UserContext, priceCap: number | null, etaCap: number
     max_eta_minutes: etaCap,
     only_open_restaurants: true,
   };
+}
+
+/** Closest to the limit first and every dish name once, so the first one answers "what is the cheapest you have for me?". */
+function closest(misses: { dish: NearMiss; over: number }[]): NearMiss[] {
+  const seen = new Set<string>();
+  return misses
+    .sort((a, b) => a.over - b.over || dishOrder(a.dish, b.dish))
+    .map(({ dish }) => dish)
+    .filter(({ name }) => !seen.has(baseName(name)) && seen.add(baseName(name)));
 }
 
 /** "Crab Masala (Combo)" -> "Crab Masala" */

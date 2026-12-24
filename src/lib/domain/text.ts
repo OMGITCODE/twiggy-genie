@@ -55,16 +55,16 @@ export function queryTokens(query: string): string[] {
 }
 
 /**
- * 3 = the whole query appears as a phrase, 2 = every word appears, 0 = no match.
- * Words are matched as prefixes of name words, so "biryani" matches "Biryani" and "dessert" matches "Desserts".
+ * 3 = the words stand in the name one after the other, 2 = every word is somewhere in it, 0 = no match.
+ * A word may be the beginning of a word in the name, so "dessert" finds "Desserts". A number must be
+ * the same number: "Spice House 6" is not "Spice House 64", but another restaurant.
  */
 export function matchScore(name: string, tokens: string[]): number {
   if (tokens.length === 0) return 0;
   const words = normalize(name).split(" ");
-  const has = (t: string) => words.some((w) => w === t || w.startsWith(t));
-  if (!tokens.every(has)) return 0;
-  const phrase = tokens.join(" ");
-  return normalize(name).includes(phrase) ? 3 : 2;
+  const matches = (word: string | undefined, token: string) => (/^\d+$/.test(token) ? word === token : !!word?.startsWith(token));
+  if (!tokens.every((token) => words.some((word) => matches(word, token)))) return 0;
+  return words.some((_, start) => tokens.every((token, i) => matches(words[start + i], token))) ? 3 : 2;
 }
 
 /** Dice coefficient on letter pairs: 1 = identical, 0 = nothing in common. Used for "did you mean". */
