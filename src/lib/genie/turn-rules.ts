@@ -60,9 +60,10 @@ export function turnRules(userText: string, maxTotal: number | null, answersAQue
     );
   } else if (choice === "free") {
     rules.push(
-      "The user has left the choice to you. Don't ask them to choose again, and don't ask whether to add it. Pick one dish now, add it and call preview_order, all in this reply. " +
-        "Use the search results you have, or search again. The dish must be safe and inside every limit above. If a dish of the kind they asked for fits, take that (a dessert stays a dessert). " +
-        'Only if none fits, take the closest other dish and say what changed and what it is instead, for example "No dessert fits ₹150, so I picked Pani Puri, which is a snack, not a dessert." ' +
+      "The user has left the choice to you. Don't ask them to choose again, and don't ask whether to add it. Do all of this in this reply: " +
+        "(1) Pick one dish from the search results you have, or search again. It must be safe and inside every limit above. If a dish of the kind they asked for fits, take that (a dessert stays a dessert). Only if none fits, take the closest other dish. " +
+        "(2) Add it, with as many portions as they asked for, and call preview_order. " +
+        '(3) Say in one sentence what you picked and how it differs from what they asked for, for example "No dessert fits ₹150, so I picked Pani Puri, a snack.", and then show message_for_user. ' +
         'The only question is whether to place the order: "you pick" is not a yes to ordering. ' +
         'If no dish at all fits, add nothing. Say so once, name the closest dish and its price and what they can say to get it (for example "increase my budget to ₹184"), and end without a question.',
     );

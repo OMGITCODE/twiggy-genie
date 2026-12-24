@@ -250,7 +250,7 @@ export async function searchRestaurants(db: DB, userId: string, params: SearchPa
     const best = fits.find((o) => askedKinds.has(o.r.cuisine)) ?? fits[0];
     if (best) return `One dish that does fit every rule: ${best.dish.name} (₹${best.dish.price}, ${best.dish.eta_minutes} min) from ${best.r.name}, ${best.r.cuisine}.`;
     const [miss] = closest(safe.filter((o) => o.breaks.length === 1).map((o) => missOf(o.dish, o.r, o.breaks[0])));
-    return miss ? `Nothing else fits every rule either. The closest is ${miss.name} from ${miss.restaurant_name}: ${miss.breaks[0]}.` : "Nothing else fits either.";
+    return miss ? `No other dish in the city fits every rule either, so there is nothing else to offer. The closest is ${miss.name} from ${miss.restaurant_name}: ${miss.breaks[0]}.` : "No other dish in the city fits either.";
   };
 
   return {
