@@ -73,6 +73,11 @@ function Run({ run, open }: { run: RunReport; open: boolean }) {
           value={all.retried == null ? "not recorded" : String(all.retried)}
           note={all.modelFailures ? `model failures: ${all.modelFailures}` : all.retried ? "this run didn't save why" : undefined}
         />
+        <Stat
+          label="Repeated questions (not part of the score)"
+          value={String(all.repeatedQuestions)}
+          note={`in ${all.casesWithRepeats} chats · ${all.leftOpen} left open`}
+        />
         <Stat label="Estimated cost (paid-tier prices)" value={all.estCostUsd == null ? "see README" : `$${all.estCostUsd}`} />
       </div>
 
