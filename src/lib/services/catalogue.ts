@@ -281,7 +281,8 @@ export async function searchRestaurants(db: DB, userId: string, params: SearchPa
 }
 
 const isBlockedByEgg = (check: DishCheck) => !check.ok && check.code === "DIET_CONFLICT" && check.dishType === "egg";
-const sayEgg = (names: Set<string>) => (names.size ? ` Made with egg, but without meat: ${[...names].slice(0, 3).join(", ")}.` : "");
+export const MADE_WITH_EGG = "Made with egg, but without meat";
+const sayEgg = (names: Set<string>) => (names.size ? ` ${MADE_WITH_EGG}: ${[...names].slice(0, 3).join(", ")}.` : "");
 
 function searchMessage(found: number, blocked: number, near: number, closed: number, noMatch: boolean, fitWithoutFilter: number): string {
   if (found > 0) return `Found ${found} restaurant(s) with dishes that fit all the user's rules. Use dish_id values with add_to_cart.`;

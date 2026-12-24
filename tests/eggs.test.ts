@@ -118,8 +118,10 @@ describe("the chat", () => {
     const user = await person("nonveg", [], "Pune");
     const { say } = conversation(user.userId);
     const first = await say("I don't eat meat. Get me a walnut cake", calls("search_restaurants", { query: "walnut cake" }), genieSays("The Test Walnut Cake has egg. Do you eat eggs?"));
-    expect(first.instructions).toContain(RULE);
+    expect(first.instructions).toContain("ask nothing about their diet"); // the question comes with the search result that needs it
+    expect(first.instructions).not.toContain(RULE);
     expect(first.results).toContain("Made with egg, but without meat: Test Walnut Cake.");
+    expect(first.results).toContain(RULE);
     return { ...user, say };
   };
 
@@ -157,11 +159,34 @@ describe("the chat", () => {
     const { userId, call } = await person("nonveg", [], "Pune");
     await call("add_to_cart", { dish_id: cake });
     const { instructions } = await conversation(userId).say("I don't eat meat", genieSays("The Test Walnut Cake has egg. Do you eat eggs?"));
-    expect(instructions).toContain("The cart holds a dish with egg (Test Walnut Cake)");
+    expect(instructions).toContain("The cart holds Test Walnut Cake, which has egg");
+    expect(instructions).toContain(RULE);
+  });
+
+  it("so is a cake that they found before they said it", async () => {
+    const { userId, limits } = await person("nonveg", [], "Pune");
+    const { say } = conversation(userId);
+    await say("walnut cake", calls("search_restaurants", { query: "walnut cake" }), genieSays("Test Walnut Cake is ₹150. Shall I add it?"));
+    const { results } = await say("Yes, add it. I don't eat meat", calls("add_to_cart", { dish_id: cake }), genieSays("It has egg. Do you eat eggs?"));
+    expect(results).toContain("DIET_CONFLICT");
+    expect(results).toContain(RULE);
+    await say("yes", calls("add_to_cart", { dish_id: cake }), calls("preview_order", {}), genieSays("Here is your order. Shall I place it?"));
+    expect(await limits()).toMatchObject({ diet: "eggetarian" });
+  });
+
+  it("without a dish that has egg there is no question", async () => {
+    const { userId } = await person("nonveg", [], "Pune");
+    const { say } = conversation(userId);
+    await say("I don't eat meat", genieSays("Noted. Are you in the mood for idli?"));
+    const { instructions, results } = await say("Show me halwa", calls("search_restaurants", { query: "halwa" }), genieSays("Test Halwa is ₹80. Shall I add it?"));
+    expect(results).toContain("Test Halwa");
+    expect(instructions + results).not.toContain(RULE);
+    expect((await say("Is the egg roll okay for me?", genieSays("It has egg. Do you eat eggs?"))).instructions).toContain(RULE);
   });
 
   it.each([["nonveg", ["egg"]], ["veg", []], ["eggetarian", []]])("never asks a person with diet %s and allergies %j", async (diet, allergens) => {
     const { userId } = await person(diet, allergens, "Pune");
-    expect((await conversation(userId).say("I don't eat meat", genieSays("Are you in the mood for idli?"))).instructions).not.toContain(RULE);
+    const { instructions, results } = await conversation(userId).say("I don't eat meat. Is the egg roll okay? Get me a walnut cake", calls("search_restaurants", { query: "walnut cake" }), genieSays("ok"));
+    expect(instructions + results).not.toContain(RULE);
   });
 });

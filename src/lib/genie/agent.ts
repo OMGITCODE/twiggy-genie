@@ -23,7 +23,7 @@ import { getProfile } from "@/lib/services/users";
 import { fetchCityWeather, weatherSuggestion, type WeatherHint } from "@/lib/domain/weather";
 import { buildMcpServer } from "@/mcp/server";
 import { isClearYes } from "./consent";
-import { eggRule, eggsInChat } from "./eggs";
+import { askAboutEggs, eggRule, eggsInChat, eggsNow } from "./eggs";
 import { availableModels, markFailed, markWorking, msUntilAvailable } from "./model-health";
 import { leftOpen, turnRules } from "./turn-rules";
 
@@ -320,6 +320,16 @@ export function searchCaps(args: Record<string, unknown>, userText: string): { m
   return { max_total: oneAmount && (!said || said.kind === "cap") ? stated(args.max_price, money) : undefined, max_eta_minutes: stated(args.max_eta_minutes, minutes) };
 }
 
+/** An error arrives as JSON in the text of the tool result. */
+function errorOf(content: unknown): Record<string, unknown> {
+  const text = (content as { type: string; text?: string }[]).find((c) => c.type === "text")?.text ?? "{}";
+  try {
+    return JSON.parse(text);
+  } catch {
+    return { text };
+  }
+}
+
 export type GenieTurn = { db: DB; userId: string; messages: ModelMessage[]; lastUserText: string; firstModel?: string | null };
 
 export async function startGenie({ db, userId, messages, lastUserText, firstModel }: GenieTurn) {
@@ -329,9 +339,9 @@ export async function startGenie({ db, userId, messages, lastUserText, firstMode
   const weatherPromise = fetchCityWeather(profile.city).then((w) => weatherSuggestion(w, profile.city));
   // Save a stated budget from the user's own words before the model runs.
   // A yes to "Do you eat eggs?" is read as "eggs are fine", by the same rules, so it can allow eggs but never meat or an allergen.
-  const eggs = eggsInChat(messages);
-  const limits = await applyStatedBudget(db, userId, eggs === "yes" ? `Eggs are fine. ${lastUserText}` : lastUserText);
-  const aboutEggs = eggRule(eggs, limits, profile.diet, eggs === "open" ? (await viewCart(db, userId)).items : []);
+  const aboutEggs = eggsInChat(messages);
+  const limits = await applyStatedBudget(db, userId, aboutEggs === "yes" ? `Eggs are fine. ${lastUserText}` : lastUserText);
+  const eggs = eggsNow(aboutEggs, limits, profile.diet);
 
   // Connect an MCP client to our own MCP server (same tools as external clients).
   const server = buildMcpServer(db, userId);
@@ -398,23 +408,19 @@ export async function startGenie({ db, userId, messages, lastUserText, firstMode
           const saved = await tightenCartLimits(db, userId, searchCaps(args, lastUserText));
           if (saved != null && lastCartVersion != null) lastCartVersion = saved;
         }
-        if (searchKey) searches.set(searchKey, res.structuredContent);
-        if (res.structuredContent && !res.isError) return res.structuredContent;
-        const text = (res.content as { type: string; text?: string }[]).find((c) => c.type === "text")?.text ?? "{}";
-        try {
-          return JSON.parse(text);
-        } catch {
-          return { text };
-        }
+        const answer = askAboutEggs(eggs, res.structuredContent && !res.isError ? (res.structuredContent as Record<string, unknown>) : errorOf(res.content));
+        if (searchKey) searches.set(searchKey, answer);
+        return answer;
       },
     });
   }
 
   const weather = await weatherPromise;
+  const rules = turnRules(lastUserText, limits.max_total, leftOpen(messages), eggRule(eggs, lastUserText, eggs === "open" ? (await viewCart(db, userId)).items : []));
   const used: ModelUse = { id: modelOrder(firstModel)[0], skipped: [] };
   const result = streamText({
     model: genieModel(used, firstModel),
-    instructions: systemPrompt(profile, new Date(), weather, limits) + turnRules(lastUserText, limits.max_total, leftOpen(messages), aboutEggs),
+    instructions: systemPrompt(profile, new Date(), weather, limits) + rules,
     messages,
     tools,
     stopWhen: isStepCount(MAX_STEPS),

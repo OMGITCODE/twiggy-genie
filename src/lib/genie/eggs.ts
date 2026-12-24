@@ -6,9 +6,10 @@
  *   3. A yes allows eggs, never meat. A no, or no clear answer, changes nothing. It is asked once per order.
  */
 import type { ModelMessage } from "ai";
-import { avoidedAllergens, eatsEggs, leavesEggsOpen, namedDiet } from "@/lib/domain/diet";
+import { avoidedAllergens, eatsEggs, isNamedAfterEggs, leavesEggsOpen, namedDiet } from "@/lib/domain/diet";
 import { plain } from "@/lib/domain/intent";
 import { asksToStartOver } from "@/lib/domain/limits";
+import { MADE_WITH_EGG } from "@/lib/services/catalogue";
 
 /** "open": they don't eat meat, and nobody has asked about eggs yet. "yes", "no" and "unclear": they have just answered. */
 export type Eggs = "open" | "yes" | "no" | "unclear" | null;
@@ -45,23 +46,37 @@ export function eggsInChat(messages: ModelMessage[]): Eggs {
 
 type Limits = { diet: string; blocked_allergens: readonly string[] };
 
-/** What it means for Genie's next reply. `limits` are the ones saved after this message was read. */
-export function eggRule(eggs: Eggs, limits: Limits, profileDiet: string, cart: { name: string; allergens: string[] }[]): string {
-  const blocked = limits.blocked_allergens.includes("egg") || limits.diet === "veg" || limits.diet === "jain";
+/** The same, once this message's limits are saved. An egg allergy or a profile without eggs has answered the question already. */
+export function eggsNow(said: Eggs, limits: Limits, profileDiet: string): Eggs {
+  const allergic = limits.blocked_allergens.includes("egg");
+  if (said === "open") return limits.diet === "veg" && profileDiet === "nonveg" && !allergic ? "open" : null;
+  if (said === "yes") return limits.diet === "eggetarian" || limits.diet === "nonveg" ? (allergic ? null : "yes") : null;
+  return said;
+}
+
+const ASK = 'The user said they don\'t eat meat, but not whether they eat eggs. Say in a few words that this dish has egg, and ask exactly "Do you eat eggs?" as your only question. Offer nothing else yet.';
+
+/** What it means for Genie's next reply. Genie reads about the question only when it has a reason to ask it, because a small model asks it at once otherwise. */
+export function eggRule(eggs: Eggs, userText: string, cart: { name: string; allergens: string[] }[]): string {
   if (eggs === "open") {
-    // An egg allergy, or a profile without eggs, has answered it already.
-    if (limits.diet !== "veg" || limits.blocked_allergens.includes("egg") || profileDiet !== "nonveg") return "";
     const inCart = cart.filter((item) => item.allergens.includes("egg")).map((item) => item.name);
-    const ask = 'say so in a few words, and ask exactly "Do you eat eggs?" as your only question, instead of offering another dish.';
-    return (
-      "The user said they don't eat meat, but not whether they eat eggs. Until they say so, dishes with egg are blocked too. " +
-      (inCart.length ? `The cart holds a dish with egg (${inCart.join(", ")}): ${ask}` : `If the dish they want or ask about has egg, ${ask} In every other case don't mention eggs: offer dishes that fit.`)
-    );
+    if (inCart.length) return `The cart holds ${inCart.join(", ")}, which has egg. ${ASK}`;
+    if (isNamedAfterEggs(userText)) return ASK; // "is the egg biryani okay?"
+    return leavesEggsOpen(userText) ? "The user said they don't eat meat. That is saved as the diet above, so ask nothing about their diet. Go on with the food." : "";
   }
-  if (eggs === "yes" && !blocked) {
+  if (eggs === "yes") {
     return "The user has just said that they eat eggs. Dishes with egg are allowed now, meat and fish are not. Go on with the dish they asked for before your question: search for it, add it and show the preview in this reply, without asking again.";
   }
   if (eggs === "no") return "The user has just said that they don't eat eggs. Don't ask about eggs again. Offer one dish without egg, the closest to what they asked for.";
   if (eggs === "unclear") return "You asked whether the user eats eggs, and this message is no clear yes, so dishes with egg stay blocked. Answer the message, and don't ask about eggs again.";
   return "";
+}
+
+/** The usual reason to ask: a dish they want is blocked only because of egg, in a search or when it is added. */
+export function askAboutEggs(eggs: Eggs, result: Record<string, unknown>): Record<string, unknown> {
+  if (eggs !== "open") return result;
+  const { message, error } = result as { message?: string; error?: { message?: string } };
+  if (message?.includes(MADE_WITH_EGG)) return { ...result, message: `${message} ${ASK}` };
+  if (error?.message?.includes("is egg, which doesn't fit")) return { ...result, error: { ...error, message: `${error.message} ${ASK}` } };
+  return result;
 }
