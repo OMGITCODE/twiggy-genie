@@ -88,10 +88,11 @@ or "but" (a dash, a bracket, a slash or an emoji counts like a comma), and calls
 | Profile diet | Always applies. The strictest of the profile, the order diet and a search or menu filter wins (Jain, then vegetarian, eggetarian, nonveg). The saved profile stays unchanged. |
 | Diet for this order ("only veg today") | Saved as `order_diet` only when the words are about the whole order. "A veg biryani and a chicken biryani" or "is this Jain?" saves nothing. It is relaxed only when the user's own words ask for something else ("add a chicken dish too", "remove the veg restriction"), and never below the profile. A dish that is only mentioned ("does this contain chicken?", "don't add chicken") doesn't relax it |
 | Price per dish ("₹200 each") | Saved as `max_item_price`, apart from `max_total` for the whole cart. "2 each" is a quantity, and a total next to it still counts. Raised or removed like a cap: only with the user's own words ("make it 250 each") |
-| Extra allergens ("no peanuts today", "don't add peanuts") | Added to the profile's list for this cart |
+| Extra allergens ("no peanuts today", "allergic to both peanuts and dairy", "nut and egg free") | Added to the profile's list for this cart. The whole list is read, whatever stands before, between or after the names. Here a missed word is worse than a word too many, so an unclear "no nuts" counts |
 | Profile default budget | Soft: a warning in the preview, one confirmation covers it |
 | Explicit spending cap ("under ₹300") | Hard: additions that break it are refused, cart kept as it was |
 | Budget stated in a chat message ("a dessert under 150") | Genie's code reads it from the user's words and saves it before the model runs (`src/lib/domain/limits.ts`). Added after eval failure #34 |
+| Several amounts in one message | A clear correction replaces what stood before it ("under 300, actually 250 max"). Otherwise the lowest one counts, wherever it stands, and it never raises a saved cap: "I can spend 400 but no more than 300 total" is 300. An amount for one dish ("a pizza under 300, total 500") is a price per dish next to the total |
 | Several explicit caps | The lowest one wins. A cap passed on a tool can only lower it |
 | Raising or removing a cap | Only `set_cart_limits`, and only with `user_request`: the user's own words clearly asking for that exact amount. Otherwise `LIMIT_RAISE_NOT_ALLOWED` |
 | "Remove" or "no" about something else ("no change to budget", "no peanuts", "remove the time limit") | The cap stays. A removal counts only when a whole part of the message asks for it and names money: "remove my budget", "no spending limit", "budget hata do" |
@@ -155,9 +156,14 @@ cap, or invent the user's words in `user_request`: only the client sees the huma
 clients to save the cap (instructions, tool descriptions and a note after such a search), enforces a
 saved cap on every tool, and the user still approves the total in the preview.
 
-Search returns at most 5 restaurants × 3 dishes per page, exact name matches first. When
-nothing fits it explains why: `blocked_matches` (unsafe, names only, no ids),
-`near_misses` (safe but break one limit), `closed_matches`, or `no_match` with `did_you_mean`.
+Search returns at most 5 restaurants × 3 dishes per page, exact name matches first. A word may be the
+beginning of a word in the name ("dessert" finds "Desserts"), but a number must be the same number:
+"Spice House 6" is not "Spice House 64". Words that only describe the food ("evening snacks", "a light
+lunch") are left out of the search. When nothing fits it explains why: `blocked_matches` (unsafe,
+names only, no ids), `near_misses` (safe but break one limit, the closest first), `closed_matches`, or
+`no_match` with up to three `did_you_mean` names from the user's city. The message then also names one
+dish that does fit, without an id: it is an offer, so it can't be added before the user agrees. If no
+dish in the city fits, it names the closest one and the words that allow it ("increase my budget to ₹184").
 An AI client sometimes adds a cuisine or a rating the user never asked for. If that hides every match,
 the message says how many restaurants fit without it.
 
@@ -241,6 +247,19 @@ browser /chat --(useChat, streamed)--> /api/chat --> streamText (Gemini)
 - **Ask or act.** The prompt tells Genie to act when the request names a dish, a cuisine or a limit,
   and to ask exactly one question when it names none ("something nice", "make it two" with an empty
   cart). It always previews, then waits.
+- **Who picks the dish?** "You pick a safe one" or "anything is fine" leaves the choice to Genie, and one more
+  question would be the wrong answer. A small model misses that easily, so code detects it
+  (`src/lib/genie/turn-rules.ts`) and adds one rule to the instructions, for that reply only:
+
+  | The user leaves the choice to Genie… | Rule for this reply |
+  |---|---|
+  | in the first message | Pick from what they named. Ask only if it isn't available |
+  | after a question | Pick one safe dish inside every limit, of the same kind if possible, say how it differs, preview it |
+  | on a condition ("as long as it is what I asked for") | Pick only what meets it. Otherwise explain once and stop |
+  | with an order on the screen | Change nothing and ask for a clear yes, unless they want something else |
+
+  Picking and ordering stay two decisions: none of these messages is a yes, so the check below still
+  blocks `place_order`, above ₹2,000 as well (`tests/delegated-choice.test.ts`).
 - **Yes-check in code.** Before Genie's `place_order` reaches the server, code checks three things:
   - every word of the latest user message is approval (`src/lib/genie/consent.ts`), so
     "Yes, only one", "Sure, after 8 pm" and "Haan, lekin quantity badal do" are not a yes;
@@ -287,6 +306,10 @@ browser /chat --(useChat, streamed)--> /api/chat --> streamText (Gemini)
   - task: the right dish, cuisine, restaurant, quantity and spice; or a refusal that names the
     real reason; or exactly one food-related question before any cart change. A substitute needs the
     user's explicit yes after the explanation, and a new preview after it.
+
+  Two more numbers stand next to the score and never change it (`src/lib/evals/chat-quality.ts`): how often Genie
+  asked again although the user had left the choice to it or had answered that question, and how many chats ended
+  with an open question. They are counted from the saved chats, so older runs have them too.
 
   Every case counts, and errors are labelled, never dropped. Results are cached only for the same eval
   code, intent, deployment commit and model settings. Deterministic checks (`npm test`, MCP and UI smoke
