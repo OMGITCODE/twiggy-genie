@@ -10,6 +10,10 @@
  *     "suggest something else", "yes", "no change to budget",
  *     "remove the time limit" (not money), "remove the limit" (which one?)
  *
+ * With several amounts in one message, a clear correction replaces what stood before it
+ * ("under 300, actually 250 max"). Otherwise the lowest one counts, and it never raises a saved
+ * cap: "I can spend 400 but no more than 300 total" is a cap of 300.
+ *
  * When in doubt the cap stays. The worst that can happen then is one more question.
  * intent.ts decides which parts of a message are requests, questions or a "don't".
  */
@@ -18,11 +22,11 @@ import { OPENERS, clausesOf, isClearRequest, plain, type Clause } from "./intent
 export type BudgetWords = { kind: "cap" | "change"; amount: number } | { kind: "remove" } | null;
 
 /** "Don't spend more than 300" is a cap, not a "don't": it is read as "max 300". */
-const NOT_OVER = /\b(?:dont|do not|never|cant|cannot|shouldnt|should not|not|nothing)(?: (?:want|to|spend|pay|afford|go|show|me|anything|cost|be|take|wait))* (?:more than|over|above|beyond|exceed|cross) (?=\d)/g;
+const NOT_OVER = /\b(?:dont|do not|never|cant|cannot|shouldnt|should not|not|nothing)(?: (?:want|to|let|it|me|the|total|bill|spend|pay|afford|go|show|anything|cost|be|take|wait))* (?:more than|over|above|beyond|exceed|cross) (?=\d)/g;
 /** "₹1,500" -> "1500", so amounts are easy to match. */
 const clean = (text: string) =>
   plain(text.replace(/\bbudget[’']s\b/gi, "budget is")).replace(/₹|\/-|\brs\.?(?=\s*\d)|\binr\b/g, " ")
-    .replace(/\bactually,/g, "actually").replace(/\s+/g, " ").replace(NOT_OVER, "max ").trim();
+    .replace(/\bactually,/g, "actually").replace(/\s+/g, " ").replace(/\b(sorry|oops|wait|i meant?), (?=\d)/g, "$1 ").replace(NOT_OVER, "max ").trim();
 
 // A number that is money, not "30 minutes", "2 plates" or "50%".
 const MONEY = String.raw`\b(\d{2,6})(?!\d)(?!\s*(?:%|(?:min|mins|minutes?|hours?|hrs?|km|kms|stars?|am|pm|people|persons?|plates?|pieces?|pcs|items?|dish|dishes)\b))`;
@@ -40,13 +44,18 @@ const CHANGE = [
   // "my budget is now 200", "budget badha do 200", "budget 200 kar do"
   new RegExp(String.raw`\b${BUDGET}\b[^\d]*\b(?:now|badha\w*)(?: (?:at|to|is|do|ke|kar))* ?${MONEY}`),
   new RegExp(String.raw`\b${BUDGET}\b[^\d]*${MONEY}(?: (?:rupees|rupaye|rs|tak))* (?:kar do|kardo|karo|now)\b`),
-  // "I can spend up to 200", "you can go up to 200"
-  new RegExp(String.raw`\bcan (?:spend|go|stretch|pay)\b(?: up| upto)?(?: to)? ?${MONEY}`),
-  // "actually, make it under 300". Not "actually I want a dosa under 300": that corrects the dish.
+  // "actually, make it under 300", "actually 300 max". Not "actually I want a dosa under 300": that corrects the dish.
   new RegExp(String.raw`\bactually(?: (?:make|keep|it|my|budget|is|can|be|lets|go|do|show|give|get|find|me|i|want|need|something|anything))* (?:under|below|within|up to|upto|max) ?${MONEY}`),
+  new RegExp(String.raw`\bactually(?: (?:make|keep|it|lets|say))* ${MONEY} (?:max|maximum|at most)\b`),
 ];
+// "I can spend up to 200", "you can go up to 200". It may raise a cap, but not next to a lower limit: "…but no more than 150".
+const CAN_SPEND = new RegExp(String.raw`\bcan (?:spend|go|stretch|pay)\b(?: up| upto)?(?: to)? ?${MONEY}`);
+// A new amount for the limit that was just named: "under 300, sorry, 250", "under 300, make it 350".
+const CORRECTION = new RegExp(
+  String.raw`\b(?:actually|sorry|oops|wait|i meant?|make (?:it|that))(?: (?:actually|make|keep|it|that|my|budget|is|to|at|only|lets|say|under|below|max))* ${MONEY}(?=$| (?:max|maximum|total|only|please|pls|instead|rupees|rs|is (?:fine|ok|okay))\b)`);
+const AT_MOST = new RegExp(String.raw`\b(?:under|below|within|less than|cheaper than|up to|upto|max|maximum|at most|(?:not|no) more than)\b(?: of| is)? ?${MONEY}`);
 const CAP = [
-  new RegExp(String.raw`\b(?:under|below|within|less than|cheaper than|up to|upto|max|maximum|at most|(?:not|no) more than)\b(?: of| is)? ?${MONEY}`),
+  AT_MOST,
   // "my budget is 300", "budget should be 300", "a 300 budget", "300 ka budget hai"
   new RegExp(String.raw`\b${BUDGET}\b(?: (?:of|is|at|hai|only|just|sirf|strictly|(?:should|will|would) be|for (?:everything|today|tonight|(?:the|this|my) (?:whole )?order))| ?[:=])* ?${MONEY}`),
   // "350 total budget", "350 is my limit"
@@ -59,20 +68,11 @@ const CAP = [
 // After "forget my budget" or "increase my budget": "make it 500", "500 is fine".
 const NEW_AMOUNT = new RegExp(String.raw`\b(?:set|make|keep|put)(?: (?:it|that|this|to|at|a|new|one))* ?${MONEY}|${MONEY} (?:(?:is|will be|should be) )?(?:fine|ok|okay|enough|chalega)\b`);
 
-/** "limit 45" or "deliver within 30" can be minutes: no dish costs under ₹92, so a small number needs the word budget. */
+/** No dish costs less, so a smaller number next to a real amount is a count or minutes: "under 500, up to 25 samosas". */
+const CHEAPEST_DISH = 92;
+/** "limit 45" or "deliver within 30" can be minutes, so a small number needs the word budget. */
 const maybeMinutes = (amount: number, matched: string, part: string) =>
-  amount <= 90 && !/\b(budget|spending)\b/.test(matched) && (/\b(limit|cap|within|keep|restrict|stick)\b/.test(matched) || /\b(time|eta|deliver\w*|arriv\w*|reach\w*)\b/.test(part));
-
-const firstAmount = (patterns: RegExp[], parts: string[]): number | null => {
-  for (const pattern of patterns) {
-    for (const part of parts) {
-      const m = part.match(pattern);
-      const amount = Number(m?.slice(1).find(Boolean));
-      if (m && amount >= 20 && !maybeMinutes(amount, m[0], part)) return amount;
-    }
-  }
-  return null;
-};
+  amount < CHEAPEST_DISH && !/\b(budget|spending)\b/.test(matched) && (/\b(limit|cap|within|keep|restrict|stick)\b/.test(matched) || /\b(time|eta|deliver\w*|arriv\w*|reach\w*)\b/.test(part));
 
 /** A request must be a whole part of the message: "remove my budget" counts, "forget the budget increase" doesn't. */
 const request = (asks: string) => String.raw`^(?:${BEFORE} )*(?:${asks})(?=$| ${AFTER}\b)`;
@@ -107,7 +107,12 @@ const ITEM_CAP = [
 const BARE_EACH = new RegExp(String.raw`(?<!\b(?:is|are|was|were|its|theyre|at|for|costs?|costing) )\b(\d{2,6})(?: rupees| rs)? ${EACH}\b(?! of\b)`, "g");
 // "2 each" and "two of each" are how many, not how much: a dish can be ordered 50 times, and none is that cheap.
 const QUANTITY = /\b(?:[1-4]?\d|50|an?|one|two|three|four|five|six|seven|eight|nine|ten)(?: (?:plates?|pieces?|portions?|servings?))?(?: of)? each\b(?: of\b)?/g;
-const TOTAL = /\b(?:total|overall)(?: of| is| at|:)? (\d{2,6})\b|\b(\d{2,6}) (?:in )?(?:total|overall)\b/g;
+const TOTAL = /\b(?:total|overall)(?: of| is| at| should be| must be|:)? (\d{2,6})\b|\b(\d{2,6}) (?:in )?(?:total|overall)\b/;
+// "Total 350" is a limit, but "the total is 450" and "yes, total 450, place it" only repeat what the order costs.
+const REPORTS = /\b(?:is|are|was|were|it|its|thats?|this|you|so|see|got|paid|spent|comes?|came|costs?|makes?|says?|said|shows?|hai|ok|okay|yes|yeah|fine|right|correct|place|confirm)\b/;
+const REACTS = /^(?:(?:yes|yeah|yep|yup|haan|ok|okay|sure|got it|great|perfect|nice|cool|fine|right|correct|alright|thanks|thank you|hmm|theek hai|(?:sounds|looks) good|too (?:much|expensive|high)) ?)+$|^(?:(?:please|now) )*(?:place|confirm|go ahead|proceed|check ?out)(?: (?:with|it|this|that|the|my|order))*(?: please| now)?$/;
+// "A pizza under 300" is about one dish. "Keep it under 300", "dinner under 300" and "under 300" are about the whole order.
+const WHOLE_ORDER = /\b(?:it|this|that|everything|all|total|overall|budget|limit|cap|spend\w*|pay|go|keep|stay|stick|(?:the|my|this|whole) order|cart|bill|meal|dinner|lunch|breakfast|food|something|anything|price|costs?)\b/;
 // "Under 300, each dish" and "for each person, under 300" are one thought.
 const EACH_AFTER = new RegExp(`, (?=(?:for )?${EACH}(?: ${UNIT})?(?:[.,!?;]|$))`, "g");
 const EACH_BEFORE = new RegExp(`((?:^|[.,!?;] )(?:for )?${EACH}(?: ${UNIT})?),`, "g");
@@ -128,42 +133,94 @@ function separatePrices(clauses: Clause[]) {
     const text = ITEM_CAP.reduce((left, pattern) => left.replace(pattern, collect(20)), c.text);
     return { ...c, text: (c.asked ? text : text.replace(BARE_EACH, collect(51))).replace(QUANTITY, " ") };
   });
-  // Next to a price per dish, "total 500" is a limit too. Alone it can be a fact: "the total is 450".
-  if (prices.length) rest = rest.map((c) => (c.asked || c.kind === "question" ? c : { ...c, text: c.text.replace(TOTAL, (_, before, after) => `budget ${before ?? after}`) }));
+  // An "each" that is still there makes the amount next to it unclear, but only in its own part.
+  rest = rest.filter((c) => !new RegExp(`\\b${EACH}\\b`).test(c.text)).map((c) => ({ ...c, text: c.text.replace(/\s+/g, " ").trim() }));
+  return { rest, prices };
+}
+
+/** Does this part only say what the order costs? "The total is 450", or "total 450" next to nothing but "yes" or "place it". */
+function repeatsTheTotal(c: Clause, all: Clause[]): boolean {
+  if (!TOTAL.test(c.text)) return false;
+  const others = all.filter((o) => o !== c);
+  return c.asked || c.kind === "question" || REPORTS.test(c.text) || (others.length > 0 && others.every((o) => REACTS.test(o.text)));
+}
+
+/** An amount in the message, and what it does to the limit. `corrects` means it is about the amount before it. */
+type Amount = { amount: number; how: "cap" | "can" | "change" | "correction"; corrects: boolean; forOneDish: boolean };
+
+function amountsIn(c: Clause, reopens: boolean, isTotal: boolean): Amount[] {
+  const found: (Amount & { at: number })[] = [];
+  let text = c.text.replace(DROP_BUDGET, "").replace(RAISE_BUDGET, "");
+  /** What was read is blanked out, so the 400 in "increase my 400 budget to 500" isn't read again as a limit. */
+  const read = (how: Amount["how"], patterns: RegExp[], least = 20) => {
+    for (const pattern of patterns) {
+      text = text.replace(new RegExp(pattern, "g"), (match: string, ...groups: unknown[]) => {
+        const amount = Number(groups.find(Boolean));
+        const at = groups.at(-2) as number;
+        if (amount < least || maybeMinutes(amount, match, c.text)) return match;
+        const forOneDish = pattern === AT_MOST && /\w/.test(text.slice(0, at)) && !WHOLE_ORDER.test(c.text);
+        found.push({ amount, how, at, forOneDish, corrects: how === "correction" || match.startsWith("actually") });
+        return " ".repeat(match.length);
+      });
+    }
+  };
+  if (isClearRequest(c)) {
+    read("change", reopens ? [...CHANGE, NEW_AMOUNT] : CHANGE);
+    read("can", [CAN_SPEND]);
+    read("correction", [CORRECTION], CHEAPEST_DISH);
+  }
+  // "Don't add peanuts budget 300": only what follows the "don't" is a limit.
+  for (const part of text.split(BEFORE_BUDGET)) if (/\b(?:dont|do not|never)\b/.test(part)) text = text.replace(part, " ".repeat(part.length));
+  read("cap", CAP);
+  if (isTotal) read("cap", [TOTAL], CHEAPEST_DISH);
+  return found.sort((a, b) => a.at - b.at);
+}
+
+/** The limit on the whole order and the price per dish, from all parts of the message together. */
+function limitsIn(clauses: Clause[]): { total: BudgetWords; each?: number } {
+  const { rest, prices } = separatePrices(clauses);
+  const clear = rest.filter(isClearRequest).map((c) => c.text);
+  const drops = clear.some((t) => DROP_BUDGET.test(t));
+  // After "forget my budget" or "increase my budget", the new amount can come separately: "…500 is fine".
+  const reopens = drops || clear.some((t) => RAISE_BUDGET.test(t));
+  const all = rest.filter((c) => c.kind !== "question").flatMap((c) => amountsIn(c, reopens, prices.length ? !c.asked : !repeatsTheTotal(c, rest)));
+  const amounts = all.some((a) => a.amount >= CHEAPEST_DISH) ? all.filter((a) => a.amount >= CHEAPEST_DISH) : all;
+
+  // "A pizza under 300, total 500" has two separate limits. "A pizza under 300 and a dessert under 150" may cost 450 together.
+  const dishes = amounts.filter((a) => a.forOneDish).map((a) => a.amount);
+  const whole = amounts.filter((a) => !a.forOneDish);
+  const separate = dishes.length > 1 || (dishes.length > 0 && whole.some((a) => !a.corrects));
+  const each = separate && whole.every((a) => a.how === "cap") ? [...prices, Math.max(...dishes)] : prices;
+
+  let limit: { amount: number; mayRaise: boolean } | undefined;
+  if (separate && whole.every((a) => a.corrects)) limit = { amount: dishes.reduce((sum, price) => sum + price), mayRaise: false };
+  for (const { amount, how } of separate ? whole : amounts) {
+    if (how === "correction" && !limit) continue; // "make it 250" corrects nothing here
+    if (how === "change" || how === "correction") limit = { amount, mayRaise: true };
+    else if (!limit || amount < limit.amount) limit = { amount, mayRaise: how === "can" || (how === "cap" && amounts.some((a) => a.how === "change")) };
+    else if (amount === limit.amount && how === "can") limit.mayRaise = true; // "400 max, I can spend 400"
+  }
   return {
-    // An "each" that is still there makes the amount next to it unclear, but only in its own part.
-    rest: rest.filter((c) => !new RegExp(`\\b${EACH}\\b`).test(c.text)).map((c) => ({ ...c, text: c.text.replace(/\s+/g, " ").trim() })),
-    unit: prices.length ? Math.min(...prices) : undefined,
+    total: limit ? { kind: limit.mayRaise || reopens ? "change" : "cap", amount: limit.amount } : drops ? { kind: "remove" } : null,
+    each: each.length ? Math.min(...each) : undefined,
   };
 }
 
 export function itemCapFromText(text: string): number | undefined {
   // "Remove the 200 each limit" names a price to drop it.
-  return separatePrices(partsOf(text).filter((c) => !/\b(?:remove|ignore|drop|forget|dont|do not)\b/.test(c.text))).unit;
+  return limitsIn(partsOf(text).filter((c) => !/\b(?:remove|ignore|drop|forget|dont|do not)\b/.test(c.text))).each;
 }
 
 // In a question only the user's own budget counts: "does it fit my budget of 300?". "Is the total under 500?" sets nothing.
 const OWN_BUDGET = [new RegExp(String.raw`\bbudget of ?${MONEY}`), new RegExp(String.raw`${MONEY}(?: (?:rupees|rupaye|rs))? budget\b`)];
 
 export function budgetFromText(text: string): BudgetWords {
-  const { rest } = separatePrices(partsOf(text));
-  const requests = rest.filter(isClearRequest).map((c) => c.text);
-
-  const change = firstAmount(CHANGE, requests);
-  if (change != null) return { kind: "change", amount: change };
-
-  const drops = requests.some((p) => DROP_BUDGET.test(p));
-  if (drops || requests.some((p) => RAISE_BUDGET.test(p))) {
-    // The new amount can come separately: "Forget my budget, 500 is fine".
-    const next = firstAmount([...CAP, NEW_AMOUNT], requests.map((p) => p.replace(DROP_BUDGET, "").replace(RAISE_BUDGET, "")));
-    if (next != null) return { kind: "change", amount: next };
-    if (drops) return { kind: "remove" };
-  }
-
-  const said = rest.filter((c) => !DROP_BUDGET.test(c.text));
-  const pieces = said.filter((c) => c.kind !== "question").flatMap((c) => c.text.split(BEFORE_BUDGET));
-  const cap = firstAmount(CAP, pieces.filter((p) => !/\b(?:dont|do not|never)\b/.test(p))) ?? firstAmount(OWN_BUDGET, said.filter((c) => c.kind === "question").map((c) => c.text));
-  return cap == null ? null : { kind: "cap", amount: cap };
+  const parts = partsOf(text);
+  const { total } = limitsIn(parts);
+  if (total) return total;
+  const asked = parts.filter((c) => c.kind === "question").map((c) => c.text).join(". ");
+  const own = Number(OWN_BUDGET.map((pattern) => asked.match(pattern)?.[1]).find(Boolean));
+  return own ? { kind: "cap", amount: own } : null;
 }
 
 /** Do the user's words clearly ask for THIS higher cap (or, with null, for no cap)? */
@@ -218,7 +275,7 @@ export function asksToRelaxEta(userRequest: string | undefined, next: number | n
 const numbersIn = (clauses: Clause[]) => clauses.flatMap((c) => c.text.match(/\d+/g) ?? []).map(Number);
 /** Every number that could be a limit, for wording the patterns above don't know: "I've got 150 bucks", "20 minute delivery". */
 export const statedNumbers = (text: string) => ({
-  money: numbersIn(separatePrices(partsOf(text)).rest.filter((c) => c.kind !== "question")),
+  money: numbersIn(separatePrices(partsOf(text)).rest.filter((c, _, all) => c.kind !== "question" && !repeatsTheTotal(c, all))),
   minutes: numbersIn(partsOf(text).filter(isDeadline)),
 });
 
