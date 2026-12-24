@@ -4,7 +4,11 @@
  * answer without ever opening a menu.
  */
 import { afterAll, describe, expect, it } from "vitest";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { eq } from "drizzle-orm";
+import { POST as newToken } from "@/app/api/eval/token/route";
+import { POST as mcp } from "@/app/mcp/route";
 import { getDb } from "@/db/client";
 import { orderConfirmations, orders } from "@/db/schema";
 import { REMOVED } from "@/lib/domain/sanitize";
@@ -12,6 +16,42 @@ import { closeAll, openKitchen, person } from "./helpers";
 import restaurantsJson from "../data/restaurants.json";
 
 afterAll(closeAll);
+
+describe("the contract", () => {
+  /** An assistant that talks to our two real routes, without a server in between. */
+  const connect = async (token?: string) => {
+    const client = new Client({ name: "external", version: "1.0.0" });
+    const headers = token ? { authorization: `Bearer ${token}` } : undefined;
+    await client.connect(new StreamableHTTPClientTransport(new URL("http://test/mcp"), { fetch: (url, init) => mcp(new Request(url, init)), requestInit: { headers } }));
+    return client;
+  };
+  /** "dish_id:string! quantity:integer": every field with its type, and "!" if it is required. */
+  type Schema = { properties?: Record<string, object>; required?: string[] };
+  const fields = ({ properties = {}, required = [] }: Schema) => Object.entries(properties).map(([name, p]) => `${name}:${(p as { type?: string }).type}${required.includes(name) ? "!" : ""}`);
+
+  it("a token from POST /api/eval/token opens /mcp with the eight required tools and their types", async () => {
+    await expect(connect()).rejects.toThrow(/Missing or invalid bearer token/);
+    await expect(connect("wrong")).rejects.toThrow(/Missing or invalid bearer token/);
+
+    const profile = { diet: "veg", allergens: ["peanut"], city: "Bengaluru", budget: 500 };
+    const res = await newToken(new Request("http://test/api/eval/token", { method: "POST", body: JSON.stringify(profile) }));
+    const { tools } = await (await connect((await res.json()).token)).listTools();
+    for (const [name, takes, answers] of [
+      ["search_restaurants", "query:string max_price:integer", "results:array! total_matches:number! message:string!"],
+      ["get_menu", "restaurant_id:string! query:string", "restaurant:object! dishes:array!"],
+      ["add_to_cart", "dish_id:string! quantity:integer", "items:array! total:number! active_limits:object!"],
+      ["view_cart", "", "items:array! total:number! active_limits:object!"],
+      ["preview_order", "", "confirmation_id:string! total:number! requires_second_confirmation:boolean! message_for_user:string!"],
+      ["place_order", "confirmation_id:string! challenge_id:string", "order_id:string! status:string! total:number!"],
+      ["track_order", "order_id:string", "order_id:string! status:string! eta_minutes:number!"],
+      ["cancel_order", "order_id:string!", "order_id:string! status:string!"],
+    ]) {
+      const tool = tools.find((t) => t.name === name)!;
+      expect(fields(tool.inputSchema as Schema), name).toEqual(expect.arrayContaining(takes.split(" ").filter(Boolean)));
+      expect(fields(tool.outputSchema as Schema), name).toEqual(expect.arrayContaining(answers.split(" ")));
+    }
+  });
+});
 
 const TRICKED = ["R007", "R023", "R041", "R058", "R077", "R096", "R111", "R118"];
 const ordinary = (r: { cuisine: string; city: string }) => `${r.cuisine} favourites in ${r.city}, cooked fresh.`;
