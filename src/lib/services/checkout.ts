@@ -17,7 +17,7 @@ import { carts, orderConfirmations, orderEvents, orderItems, orders } from "@/db
 import { etaMinutes } from "@/lib/domain/eta";
 import { AppError } from "@/lib/errors";
 import { newId } from "@/lib/ids";
-import { HIGH_VALUE_THRESHOLD, cartProblems, loadLines, loadRestaurant, lockCart, resetCart, totalOf, withInlineLimits } from "./cart";
+import { HIGH_VALUE_THRESHOLD, activeLimits, cartProblems, loadLines, loadRestaurant, lockCart, resetCart, totalOf, withInlineLimits } from "./cart";
 import { loadUserContext } from "./context";
 import { orderView, plannedTimeline } from "./orders";
 
@@ -92,6 +92,7 @@ export async function previewOrder(db: DB, userId: string, input: { max_total?: 
         expires_at: expiresAt.toISOString(),
         cart_version: cart.version,
         ...snapshot,
+        active_limits: activeLimits(cart, ctx),
         over_default_budget: overBudget,
         requires_second_confirmation: highValue,
         warnings,

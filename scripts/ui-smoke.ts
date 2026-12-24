@@ -83,22 +83,65 @@ async function checkTestLogins(page: Page) {
 async function signUpAndLogIn(page: Page) {
   const email = `smoke-${Date.now()}@example.com`;
   const password = "smoke-test-123";
-  await page.goto(`${BASE}/signup`);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(BASE);
+  await page.getByRole("link", { name: "Create an account" }).click();
+  await page.getByRole("heading", { name: "Create your account" }).waitFor();
+  await page.goto(BASE);
+  await page.getByRole("navigation").getByRole("link", { name: "Sign up" }).click();
+  await page.waitForURL("**/signup");
+  if (await page.getByRole("link", { name: "Sign up" }).count()) throw new Error("Signup links to itself");
+  const submit = page.getByRole("button", { name: "Sign up" });
+  await submit.click();
+  if (!await page.getByPlaceholder("Name").evaluate((el) => el === document.activeElement)) throw new Error("Missing name should receive focus");
   await page.getByPlaceholder("Name").fill("Smoke Test");
   await page.getByPlaceholder("Email").fill(email);
-  await page.getByPlaceholder("Password (8+ characters)").fill(password);
-  await page.getByRole("button", { name: "Sign up" }).click();
+  const signupPassword = page.getByPlaceholder("Password (8+ characters)");
+  await signupPassword.fill("short");
+  await submit.click();
+  if (!await signupPassword.evaluate((el) => el === document.activeElement)) throw new Error("Short password was accepted");
+  await signupPassword.fill(password);
+  await page.route("**/api/auth/signup", (r) => r.abort("failed"), { times: 1 });
+  await submit.click();
+  await page.getByRole("alert").filter({ hasText: "connection" }).waitFor();
+  if (!await submit.isEnabled()) throw new Error("Cannot retry signup");
+  await page.route("**/api/auth/signup", (r) => r.fulfill({ status: 500, contentType: "text/html", body: "<h1>Unavailable</h1>" }), { times: 1 });
+  await submit.click();
+  await page.getByRole("alert").filter({ hasText: "server" }).waitFor();
+  if (await page.getByPlaceholder("Email").inputValue() !== email) throw new Error("Form data lost after failed signup");
+  await page.route("**/api/me/profile", (r) => r.fulfill({ status: 500, body: "offline" }), { times: 1 });
+  await submit.click();
   await page.waitForURL("**/profile", { timeout: 15_000 });
-  console.log("ok  sign up -> profile page");
+  await page.getByRole("button", { name: "Retry" }).click();
+  await page.getByText(email, { exact: false }).waitFor();
+  await page.reload();
+  await page.getByText(email, { exact: false }).waitFor();
+  console.log("ok  home -> signup -> offline/HTML errors -> retry -> profile -> refresh");
 
-  await page.request.post(`${BASE}/api/auth/logout`);
-  await page.goto(`${BASE}/login`);
+  await page.getByRole("button", { name: "Log out" }).click();
+  await page.waitForURL("**/login");
+  await page.setViewportSize({ width: 1280, height: 810 });
+  await page.goto(BASE);
+  await page.getByRole("link", { name: "Create an account" }).click();
+  await page.getByPlaceholder("Name").fill("Duplicate");
+  await page.getByPlaceholder("Email").fill(email);
+  await signupPassword.fill(password);
+  await submit.click();
+  await page.getByRole("alert").filter({ hasText: "already exists" }).waitFor();
+  await page.getByRole("main").getByRole("link", { name: "Log in" }).click();
+  await page.waitForURL("**/login");
   await page.getByPlaceholder("Email").fill(email);
   await page.getByPlaceholder("Password").fill(password);
   await page.getByRole("button", { name: /log in/i }).click();
   await page.waitForURL("**/profile", { timeout: 15_000 });
-  if (await page.getByRole("link", { name: "Sign up" }).count()) throw new Error("UI smoke failed: the header still offers Sign up after logging in");
-  console.log("ok  log out -> log in");
+  for (const path of ["/profile", "/", "/evals"]) {
+    await page.goto(`${BASE}${path}`);
+    const header = page.getByRole("navigation");
+    await header.getByRole("button", { name: "Log out" }).waitFor();
+    if (!(await header.getByRole("link", { name: "Genie", exact: true }).count())) throw new Error(`UI smoke failed: no link to Genie on ${path} after logging in`);
+    if (await page.getByRole("link", { name: "Sign up" }).count()) throw new Error(`UI smoke failed: ${path} still offers Sign up after logging in`);
+  }
+  console.log("ok  log out -> log in, and the header knows it on every page");
 }
 
 async function main() {

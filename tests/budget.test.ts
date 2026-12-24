@@ -11,7 +11,7 @@ import { eq } from "drizzle-orm";
 import { afterAll, describe, expect, it } from "vitest";
 import { closeDb, getDb } from "@/db/client";
 import { carts, orders } from "@/db/schema";
-import { asksToRaiseBudget, asksToRelaxEta, asksToStartOver, budgetFromText } from "@/lib/domain/limits";
+import { asksToRaiseBudget, asksToRelaxEta, asksToStartOver, budgetFromText, itemCapFromText } from "@/lib/domain/limits";
 import { applyStatedBudget, viewCart } from "@/lib/services/cart";
 import { SERVER_INSTRUCTIONS, buildMcpServer } from "@/mcp/server";
 import { makeUser } from "./helpers";
@@ -333,5 +333,47 @@ describe("one message, ₹400 saved before it", () => {
   it("\"no new order\" is not a request to start over, which would drop the limits too", () => {
     for (const t of ["no new order, just add a dosa", "no need to start over", "what happens if I start over?"]) expect(asksToStartOver(t), t).toBe(false);
     for (const t of ["No, start over", "new order no onions"]) expect(asksToStartOver(t), t).toBe(true);
+  });
+});
+
+describe("per-dish and total limits", () => {
+  it.each([
+    ["₹200 each, total budget ₹350", 200, 350],
+    ["Two dishes under ₹150 each", 150, null],
+    ["₹300 per person, maximum ₹500 total", 300, 500],
+    ["Budget ₹500, no item above ₹200", 200, 500],
+    ["Total under ₹400 for two", undefined, 400],
+  ] as const)("separates limits in %s", (text, price, total) => {
+    expect(itemCapFromText(text)).toBe(price);
+    expect(budgetFromText(text)).toEqual(total === null ? null : { kind: "cap", amount: total });
+  });
+
+  it("enforces both limits through MCP and includes them in the preview", async () => {
+    const { call, userId } = await mcpUser();
+    await applyStatedBudget(db, userId, "₹150 each, total budget ₹300");
+    expect((await call("add_to_cart", { dish_id: at184.id })).code).toBe("BUDGET_EXCEEDED");
+    expect((await call("add_to_cart", { dish_id: affordable.id, quantity: 2 })).code).toBe("OK");
+    expect((await call("add_to_cart", { dish_id: affordable.id, quantity: 2 })).code).toBe("BUDGET_EXCEEDED");
+    const preview = await call("preview_order");
+    expect(preview.code).toBe("OK");
+    expect(preview.active_limits).toEqual((await viewCart(db, userId)).active_limits);
+    expect(preview.active_limits).toMatchObject({ max_item_price: 150, max_total: 300 });
+    expect((await call("place_order", { confirmation_id: preview.confirmation_id })).code).toBe("OK");
+    expect((await viewCart(db, userId)).active_limits).toMatchObject({ max_item_price: null, max_total: null });
+  });
+
+  it("restarts with new restrictions and invalidates the old confirmation", async () => {
+    const { userId, call } = await mcpUser(["tree_nut"]);
+    await call("set_cart_limits", { max_total: 150 });
+    const safe = vegIn("Bengaluru").find((d) => d.price <= 150 && !d.allergens.includes("tree_nut"))!;
+    expect((await call("add_to_cart", { dish_id: safe.id })).code).toBe("OK");
+    const before = await call("preview_order");
+    expect(before.code).toBe("OK");
+    await applyStatedBudget(db, userId, "Start over, pizza under ₹300, no peanuts, within 30 minutes");
+    await call("clear_cart");
+    const cart = await viewCart(db, userId);
+    expect(cart.items).toEqual([]);
+    expect(cart.active_limits).toMatchObject({ max_total: 300, max_eta_minutes: 30, blocked_allergens: ["peanut", "tree_nut"] });
+    expect((await call("place_order", { confirmation_id: before.confirmation_id })).code).toBe("CART_CHANGED");
   });
 });

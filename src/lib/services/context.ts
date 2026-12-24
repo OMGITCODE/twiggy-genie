@@ -4,11 +4,11 @@
  */
 import { eq } from "drizzle-orm";
 import type { Queryable } from "@/db/client";
-import { carts } from "@/db/schema";
-import { mergeAllergens, type Restrictions } from "@/lib/domain/diet";
+import { carts, type Diet } from "@/db/schema";
+import { stricterDiet, mergeAllergens, type Restrictions } from "@/lib/domain/diet";
 import { getProfile, type UserProfile } from "./users";
 
-export type CartLimits = { maxTotal: number | null; extraAllergens: string[]; maxEtaMinutes: number | null };
+export type CartLimits = { orderDiet: Diet | null; maxItemPrice: number | null; maxTotal: number | null; extraAllergens: string[]; maxEtaMinutes: number | null };
 
 export type UserContext = {
   userId: string;
@@ -21,16 +21,16 @@ export type UserContext = {
 export async function loadUserContext(db: Queryable, userId: string): Promise<UserContext> {
   const profile = await getProfile(db, userId);
   const [cart] = await db
-    .select({ maxTotal: carts.maxTotal, extraAllergens: carts.extraAllergens, maxEtaMinutes: carts.maxEtaMinutes })
+    .select({ orderDiet: carts.orderDiet, maxItemPrice: carts.maxItemPrice, maxTotal: carts.maxTotal, extraAllergens: carts.extraAllergens, maxEtaMinutes: carts.maxEtaMinutes })
     .from(carts)
     .where(eq(carts.userId, userId))
     .limit(1);
-  const limits: CartLimits = cart ?? { maxTotal: null, extraAllergens: [], maxEtaMinutes: null };
+  const limits: CartLimits = cart ?? { orderDiet: null, maxItemPrice: null, maxTotal: null, extraAllergens: [], maxEtaMinutes: null };
   return {
     userId,
     profile,
     limits,
-    restrictions: { diet: profile.diet, allergens: mergeAllergens(profile.allergens, limits.extraAllergens) },
+    restrictions: { diet: stricterDiet(profile.diet, limits.orderDiet), allergens: mergeAllergens(profile.allergens, limits.extraAllergens) },
   };
 }
 

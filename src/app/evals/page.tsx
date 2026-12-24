@@ -1,6 +1,7 @@
 /**
- * /evals: the committed eval results, read at build time from evals/results/.
- * No model calls, no database. Internal ids are removed from the transcripts.
+ * /evals: the committed eval results, read from evals/results/ (next.config.ts ships the files).
+ * No model calls. Internal ids are removed from the transcripts. The page is not prerendered:
+ * one copy for everybody would show "Log in" in the header to people who are logged in.
  */
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -8,7 +9,6 @@ import type { Metadata } from "next";
 import { loadReports, type CaseRow, type RunReport } from "@/lib/evals/report";
 
 export const metadata: Metadata = { title: "Evals · Twiggy Genie" };
-export const dynamic = "force-static";
 
 type TestSummary = { ran_at: string; commit: string; files: number; total: number; passed: number; failed: number };
 
@@ -32,7 +32,7 @@ function Stat({ label, value, note }: { label: string; value: string; note?: str
   return (
     <div className="rounded border bg-white p-3">
       <div className="text-xs text-neutral-500">{label}</div>
-      <div className="text-xl font-semibold">{value}</div>
+      <div className="break-words text-xl font-semibold">{value}</div>
       {note && <div className="text-xs text-neutral-500">{note}</div>}
     </div>
   );

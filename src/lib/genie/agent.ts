@@ -16,7 +16,7 @@ import { dynamicTool, isStepCount, jsonSchema, streamText, wrapLanguageModel, ty
 import { and, eq } from "drizzle-orm";
 import type { DB } from "@/db/client";
 import { orderConfirmations } from "@/db/schema";
-import { budgetFromText } from "@/lib/domain/limits";
+import { asksToStartOver, budgetFromText, onlyAsksAboutMinutes, statedNumbers } from "@/lib/domain/limits";
 import { applyStatedBudget, tightenCartLimits } from "@/lib/services/cart";
 import { CHALLENGE_TTL_MS } from "@/lib/services/checkout";
 import { getProfile } from "@/lib/services/users";
@@ -219,7 +219,7 @@ export function systemPrompt(
   p: { name: string; city: string; diet: string; allergens: string[]; defaultBudget: number | null },
   now = new Date(),
   weather: WeatherHint | null = null,
-  limits: { max_total: number | null; max_eta_minutes: number | null } = { max_total: null, max_eta_minutes: null },
+  limits: { max_item_price?: number | null; diet?: string; blocked_allergens?: readonly string[]; max_total: number | null; max_eta_minutes: number | null } = { max_total: null, max_eta_minutes: null },
 ) {
   const ist = now.toLocaleString("en-IN", { timeZone: "Asia/Kolkata", weekday: "long", hour: "numeric", minute: "2-digit" });
   const meal = mealTime(now);
@@ -228,25 +228,28 @@ export function systemPrompt(
     ? `a ${meal.meal} suggestion that fits the weather (${weather.summary}: ${weather.ideas})`
     : `a ${meal.meal} suggestion (${meal.ideas})`;
   const saved = [
+    limits.max_item_price != null ? `each dish at most ₹${limits.max_item_price}` : "",
     limits.max_total != null ? `total at most ₹${limits.max_total}` : "",
     limits.max_eta_minutes != null ? `delivery within ${limits.max_eta_minutes} minutes` : "",
   ].filter(Boolean).join(", ");
-  return `You are Genie, the ordering assistant inside the Twiggy food delivery app. Reply in English, unless the user's own latest message is in Hinglish or Hindi; then reply in Hinglish. Be short and friendly.
+  return `You are Genie, the ordering assistant inside the Twiggy food delivery app. Reply in English, unless the user's own latest message is in Hinglish or Hindi; then reply in Hinglish. Dish names don't count: "two masala dosas please" is English. Be short and friendly.
 
-The user: ${p.name}, delivering in ${p.city}. Diet: ${p.diet}. Allergies: ${p.allergens.length ? p.allergens.join(", ") : "none"}. Usual budget: ${p.defaultBudget ? "₹" + p.defaultBudget : "not set"}. Local time: ${ist} (${meal.meal} time).
+The user: ${p.name}, delivering in ${p.city}. Diet: ${limits.diet ?? p.diet}. Allergies: ${(limits.blocked_allergens ?? p.allergens).join(", ") || "none"}. Usual budget: ${p.defaultBudget ? "₹" + p.defaultBudget : "not set"}. Local time: ${ist} (${meal.meal} time).
 Limits the user set for this order: ${saved || "none"}. They stay until the order is placed.
 The server already enforces the diet, the allergies and these limits on every tool. Never suggest a way around them.
 
 How to decide: ask or act
 - Act when the user named or clearly described food (a dish, cuisine or craving) and the details you need are clear. Search right away; don't ask about things the profile already answers.
+- When the user only wants to know something ("does this contain egg?", "will it arrive in 20 minutes?"), answer it and leave the cart and the limits as they are.
 - Ask exactly ONE short question, and call no cart tools, when:
-  * there is no food or craving at all ("something nice", "order food"): ask what they're in the mood for, with ${suggestion};
-  * the message refers to something that doesn't exist yet ("make it two" with an empty cart): ask what they'd like two of;
+  * there is no food or craving at all ("something nice", "order food", "I'm hungry"): ask "Are you in the mood for …?" with two or three ideas in it. Base them on ${suggestion};
+  * the message refers to something that doesn't exist yet ("make it two" with an empty cart): say that the cart is empty and ask "What would you like two of?";
   * several items could be meant ("make it two" with 3 items in the cart): ask which one.
-- Never ask more than one question in a reply.
+- Never ask more than one question in a reply: one question mark, at the very end, and no "let me know what you'd like" after it.
 
 How to order
 1. Pass the user's stated limits to the tools: "under 300" -> max_price/max_total 300, "in 30 minutes" -> max_eta_minutes 30, "no peanuts" -> extra_allergens ["peanut"], "spicy" -> min_spice 3. A total cap like "under 300" applies to the whole order. Hinglish works the same way: "250 ke andar" = under 250, "meetha" = dessert, "teekha" = spicy (min_spice 3), "halka" = light, "jaldi" = fast.
+   "Each" means max_item_price, not max_total. Save the two separately when both are stated. Pass the requested diet to the search. For an order-wide restriction call set_cart_limits. If the user starts over, the server has already emptied the cart and dropped the old limits; the diet, allergies and limits listed above are what is saved now. If they said another one that is not listed there, save it with set_cart_limits.
    One search is usually enough, and near_misses and blocked_matches already explain what is missing. Never repeat a search with small wording changes; after ${MAX_SEARCHES} searches you must answer with what you have.
 2. Pick dishes only by dish_id from tool results. Prefer the best rated dish that fits; mention price and ETA.
 3. Add to cart, then ALWAYS call preview_order and show its message_for_user (items, total, address, ETA, warnings). Then stop and wait.
@@ -299,18 +302,18 @@ async function shownInEarlierTurn(db: DB, userId: string, confirmationId: string
 
 /**
  * Safety net behind applyStatedBudget, for wording its rules don't know ("I've got 150 bucks").
- * The search filters that are the user's OWN limits for this order. A number counts only
- * if it is in the user's latest message, so a cap the model made up (for "cheap") is never
- * saved. "Under 300 each" is a price per dish, not a cap on the total, so it is skipped.
+ * The search filters that are the user's OWN limits for this order. A number counts only if
+ * the user's latest message states it as a limit, read with the same rules as applyStatedBudget:
+ * not one the model made up (for "cheap"), not a price per dish ("under 300 each"), and not a
+ * number from a question ("will it arrive in 20 minutes?").
  */
 export function searchCaps(args: Record<string, unknown>, userText: string): { max_total?: number; max_eta_minutes?: number } {
   const said = budgetFromText(userText);
-  const numbers = new Set((userText.replace(/(\d),(?=\d)/g, "$1").match(/\d+/g) ?? []).map(Number));
+  const { money, minutes } = statedNumbers(userText);
   // "a 150 dish and a 200 dish": several numbers, so none of them is clearly THE budget.
-  const amounts = [...numbers].filter((n) => n >= 50);
-  const stated = (v: unknown) => (typeof v === "number" && Number.isInteger(v) && v > 0 && numbers.has(v) ? v : undefined);
-  const perDish = /\b(each|apiece|per)\b/i.test(userText);
-  return { max_total: perDish || amounts.length > 1 || (said && said.kind !== "cap") ? undefined : stated(args.max_price), max_eta_minutes: stated(args.max_eta_minutes) };
+  const oneAmount = new Set(money.filter((n) => n >= 50)).size <= 1;
+  const stated = (v: unknown, numbers: number[]) => (typeof v === "number" && v > 0 && numbers.includes(v) ? v : undefined);
+  return { max_total: oneAmount && (!said || said.kind === "cap") ? stated(args.max_price, money) : undefined, max_eta_minutes: stated(args.max_eta_minutes, minutes) };
 }
 
 export type GenieTurn = { db: DB; userId: string; messages: ModelMessage[]; lastUserText: string; firstModel?: string | null };
@@ -348,8 +351,15 @@ export async function startGenie({ db, userId, messages, lastUserText, firstMode
         // of a changed cart.
         if (t.name === "add_to_cart" || t.name === "reorder") args.request_id = `genie_${toolCallId}`;
         if (t.name === "reorder" && lastCartVersion != null) args.expected_cart_version ??= lastCartVersion;
-        // Only the user's real words can raise or reset a limit, whatever the model writes.
+        // Only the user's real words count, whatever the model writes: they can raise a limit, and "don't start over" keeps the cart.
         if (t.name === "set_cart_limits" || t.name === "clear_cart") args.user_request = lastUserText.slice(0, 500);
+        // An explicit restart already ran before the model. A second clear only removes items.
+        if (t.name === "clear_cart" && asksToStartOver(lastUserText.slice(0, 500))) delete args.user_request;
+        // "Will it arrive in 20 minutes?" asks for a fact. The model may search with that number, but never saves it as a limit.
+        if (t.name !== "search_restaurants" && typeof args.max_eta_minutes === "number" && onlyAsksAboutMinutes(lastUserText, args.max_eta_minutes)) {
+          delete args.max_eta_minutes;
+          if (t.name === "set_cart_limits" && Object.keys(args).length === 1) return { message: "Nothing was saved: the user asked a question about the delivery time. Answer it." }; // only user_request is left
+        }
         const searchKey = t.name === "search_restaurants" ? JSON.stringify(Object.entries(args).sort()) : null;
         if (searchKey) {
           if (searches.has(searchKey)) return searches.get(searchKey); // the same search again: no new query
@@ -401,6 +411,8 @@ export async function startGenie({ db, userId, messages, lastUserText, firstMode
     messages,
     tools,
     stopWhen: isStepCount(MAX_STEPS),
+    // No tools in the last step, so a turn always ends with an answer and never with one more search.
+    prepareStep: ({ stepNumber }) => (stepNumber === MAX_STEPS - 1 ? { toolChoice: "none" } : {}),
     temperature: 0,
     maxRetries: 1, // fallbacks already cover "model busy"; keep a slow turn from getting slower
     // Tool picking needs little deep thought; low thinking keeps each step fast.

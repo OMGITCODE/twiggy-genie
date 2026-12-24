@@ -11,6 +11,10 @@ export type ToolPart = Extract<UIMessage["parts"][number], { type: "dynamic-tool
 
 type Dish = { dish_id: string; name: string; price: number; veg_type: string; spice_level: number; eta_minutes: number; rating: number; restaurant?: string };
 type Preview = {
+  active_limits?: {
+    diet: string; blocked_allergens: string[]; max_total: number | null;
+    max_item_price: number | null; max_eta_minutes: number | null; default_budget: number | null;
+  };
   restaurant_name: string;
   items: { name: string; unit_price: number; quantity: number }[];
   total: number;
@@ -96,6 +100,15 @@ export function ConfirmCard({ preview, onSend, onEdit, active, replaced }: { pre
         <span>₹{preview.total}</span>
       </div>
       <p className="mt-1 text-xs text-neutral-600">To {preview.delivery_address} · about {preview.eta_minutes} min</p>
+      {preview.active_limits && (
+        <div className="mt-2 rounded bg-orange-50 p-2 text-xs text-neutral-800">
+          <p>Diet: {preview.active_limits.diet} · Allergens to avoid: {preview.active_limits.blocked_allergens.join(", ") || "none specified"}</p>
+          {preview.active_limits.max_item_price != null && <p>Per dish: up to ₹{preview.active_limits.max_item_price}</p>}
+          {preview.active_limits.max_total != null && <p>Order limit: ₹{preview.active_limits.max_total}</p>}
+          {preview.active_limits.max_eta_minutes != null && <p>Time limit: {preview.active_limits.max_eta_minutes} min</p>}
+          {preview.active_limits.default_budget != null && <p>Usual budget: ₹{preview.active_limits.default_budget} (advisory)</p>}
+        </div>
+      )}
       {preview.warnings.map((w) => <p key={w} className="text-xs text-amber-700">{w.split(": ").slice(1).join(": ") || w}</p>)}
       {preview.requires_second_confirmation && <p className="mt-1 text-xs text-amber-700">Above ₹2,000: you&apos;ll be asked to confirm the amount once more.</p>}
       {active ? (

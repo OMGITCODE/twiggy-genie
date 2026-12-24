@@ -237,10 +237,11 @@ type Result = {
 };
 type FailedAttempt = { kind: ErrorKind; models: string[] };
 
-/** The limits Genie passed to a tool, saved so a budget failure can be explained later. */
+/** The limits and filters Genie passed to a tool, saved so a failure can be explained later. null means "remove this limit". */
+const SAVED_INPUTS = ["query", "cuisine", "diet", "min_rating", "min_spice", "max_spice", "max_price", "max_item_price", "max_total", "max_eta_minutes", "extra_allergens"];
 function limitInputs(c: { name: string; input: unknown }) {
   const input = (c.input ?? {}) as Record<string, unknown>;
-  const picked = Object.fromEntries(["query", "max_price", "max_total", "max_eta_minutes", "extra_allergens"].filter((k) => input[k] != null).map((k) => [k, input[k]]));
+  const picked = Object.fromEntries(SAVED_INPUTS.filter((k) => input[k] !== undefined).map((k) => [k, input[k]]));
   return Object.keys(picked).length ? [{ tool: c.name, ...picked }] : [];
 }
 

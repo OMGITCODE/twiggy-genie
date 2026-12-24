@@ -8,10 +8,10 @@
  */
 import { and, eq } from "drizzle-orm";
 import type { DB, Queryable, Tx } from "@/db/client";
-import { cartItems, cartRequests, carts, dishes, restaurants, type Dish, type Restaurant } from "@/db/schema";
-import { checkDishForUser, mergeAllergens, normalizeAllergens } from "@/lib/domain/diet";
+import { cartItems, cartRequests, carts, dishes, restaurants, type Diet, type Dish, type Restaurant } from "@/db/schema";
+import { asksForDiet, avoidedAllergens, checkDishForUser, dietNeeded, mergeAllergens, normalizeAllergens, orderDietFromText, requestedDiet, stricterDiet } from "@/lib/domain/diet";
 import { etaMinutes } from "@/lib/domain/eta";
-import { asksToRaiseBudget, asksToRelaxEta, asksToStartOver, budgetFromText } from "@/lib/domain/limits";
+import { asksToKeepCart, asksToKeepLimits, asksToRaiseBudget, asksToRaiseItemCap, asksToRelaxEta, asksToStartOver, budgetFromText, etaCapFromText, itemCapFromText } from "@/lib/domain/limits";
 import { AppError } from "@/lib/errors";
 import { loadUserContext, lowerOf, type UserContext } from "./context";
 
@@ -74,6 +74,10 @@ export function cartProblems(
       );
     }
   }
+  const unitCap = ctx.limits.maxItemPrice;
+  if (unitCap != null && lines.some(({ dish }) => dish.price > unitCap)) {
+    problems.push(new AppError("BUDGET_EXCEEDED", `Each dish must cost at most ₹${unitCap}.`, { max_item_price: unitCap }));
+  }
   const total = totalOf(lines);
   if (limits.maxTotal != null && total > limits.maxTotal) {
     problems.push(new AppError("BUDGET_EXCEEDED", `The total ₹${total} is over the user's limit of ₹${limits.maxTotal}.`, { total, max_total: limits.maxTotal }));
@@ -83,6 +87,17 @@ export function cartProblems(
     problems.push(new AppError("ETA_EXCEEDED", `Delivery would take ${eta} min, over the user's limit of ${limits.maxEtaMinutes} min.`, { eta_minutes: eta, max_eta_minutes: limits.maxEtaMinutes }));
   }
   return problems;
+}
+
+export function activeLimits(cart: CartRow, ctx: UserContext) {
+  return {
+    diet: ctx.restrictions.diet,
+    blocked_allergens: ctx.restrictions.allergens,
+    max_total: cart.maxTotal,
+    max_item_price: cart.maxItemPrice,
+    max_eta_minutes: cart.maxEtaMinutes,
+    default_budget: ctx.profile.defaultBudget,
+  };
 }
 
 export type CartView = Awaited<ReturnType<typeof buildCartView>>;
@@ -114,13 +129,7 @@ async function buildCartView(tx: Queryable, cart: CartRow, ctx: UserContext) {
     })),
     total,
     eta_minutes: eta,
-    active_limits: {
-      diet: ctx.restrictions.diet,
-      blocked_allergens: ctx.restrictions.allergens,
-      max_total: cart.maxTotal,
-      max_eta_minutes: cart.maxEtaMinutes,
-      default_budget: ctx.profile.defaultBudget,
-    },
+    active_limits: activeLimits(cart, ctx),
     can_checkout: lines.length > 0 && problems.length === 0,
     warnings,
   };
@@ -133,13 +142,14 @@ export async function viewCart(db: DB, userId: string) {
   });
 }
 
+/** Is a price limit saved for this order, on the total or per dish? */
 export async function hasSpendingCap(db: DB, userId: string): Promise<boolean> {
-  const [cart] = await db.select({ maxTotal: carts.maxTotal }).from(carts).where(eq(carts.userId, userId)).limit(1);
-  return cart?.maxTotal != null;
+  const [cart] = await db.select({ maxTotal: carts.maxTotal, maxItemPrice: carts.maxItemPrice }).from(carts).where(eq(carts.userId, userId)).limit(1);
+  return cart?.maxTotal != null || cart?.maxItemPrice != null;
 }
 
 /** Optional limits a client can pass along with a change. They can only make the rules stricter. */
-export type InlineLimits = { max_total?: number; extra_allergens?: string[]; max_eta_minutes?: number };
+export type InlineLimits = { diet?: Diet; max_item_price?: number; max_total?: number; extra_allergens?: string[]; max_eta_minutes?: number };
 
 function parseExtraAllergens(list: string[] | undefined): string[] {
   if (!list?.length) return [];
@@ -151,7 +161,7 @@ function parseExtraAllergens(list: string[] | undefined): string[] {
 }
 
 function hasLimits(inline: InlineLimits | undefined): inline is InlineLimits {
-  return !!inline && (inline.max_total != null || !!inline.extra_allergens?.length || inline.max_eta_minutes != null);
+  return !!inline && (inline.diet != null || inline.max_item_price != null || inline.max_total != null || !!inline.extra_allergens?.length || inline.max_eta_minutes != null);
 }
 
 /**
@@ -162,12 +172,16 @@ function hasLimits(inline: InlineLimits | undefined): inline is InlineLimits {
 async function applyInlineLimits(tx: Tx, cart: CartRow, inline: InlineLimits | undefined): Promise<{ cart: CartRow; changed: boolean }> {
   if (!hasLimits(inline)) return { cart, changed: false };
   const extra = parseExtraAllergens(inline.extra_allergens);
+  const diet = stricterDiet(cart.orderDiet ?? "nonveg", inline.diet);
   const next = {
+    orderDiet: diet === "nonveg" ? null : diet,
+    maxItemPrice: lowerOf(cart.maxItemPrice, inline.max_item_price),
     maxTotal: lowerOf(cart.maxTotal, inline.max_total),
     maxEtaMinutes: lowerOf(cart.maxEtaMinutes, inline.max_eta_minutes),
     extraAllergens: mergeAllergens(cart.extraAllergens, extra),
   };
   const changed =
+    next.orderDiet !== cart.orderDiet || next.maxItemPrice !== cart.maxItemPrice ||
     next.maxTotal !== cart.maxTotal || next.maxEtaMinutes !== cart.maxEtaMinutes || next.extraAllergens.join() !== cart.extraAllergens.join();
   if (!changed) return { cart, changed };
   const [updated] = await tx.update(carts).set(next).where(eq(carts.id, cart.id)).returning();
@@ -344,7 +358,9 @@ export async function replaceCartItem(
     lines.delete(oldId);
     await assertCanAdd(tx, dish, ctx, lines);
     const quantity = input.quantity ?? old.quantity;
-    lines.set(dish.id, { dish, quantity: (lines.get(dish.id)?.quantity ?? 0) + quantity });
+    const combined = (lines.get(dish.id)?.quantity ?? 0) + quantity;
+    if (combined > MAX_QUANTITY) throw new AppError("VALIDATION_ERROR", `At most ${MAX_QUANTITY} of one dish per order.`);
+    lines.set(dish.id, { dish, quantity: combined });
   });
 }
 
@@ -354,10 +370,17 @@ export async function replaceCartItem(
  * reset only when the user's own words ask to start over, or after an order.
  */
 export async function clearCart(db: DB, userId: string, userRequest?: string) {
+  if (asksToKeepCart(userRequest)) throw new AppError("VALIDATION_ERROR", "The user asked to keep the cart, so nothing was removed. Ask them first if they want to clear it.");
   return db.transaction(async (tx) => {
     const cart = await lockCart(tx, userId);
-    if (asksToStartOver(userRequest)) await resetCart(tx, cart);
-    else {
+    const text = userRequest ?? "";
+    const startsOver = asksToStartOver(text);
+    const budget = startsOver ? budgetFromText(text) : null;
+    const said = startsOver ? { ...statedLimits(text, true), max_total: budget && budget.kind !== "remove" ? budget.amount : undefined } : undefined;
+    if (startsOver && !asksToKeepLimits(text)) {
+      await resetCart(tx, cart, said);
+    } else {
+      await applyInlineLimits(tx, cart, said); // "start over, same budget, no peanuts": the old limits stay and the new ones are added
       await tx.delete(cartItems).where(eq(cartItems.cartId, cart.id));
       await tx.update(carts).set({ restaurantId: null, version: cart.version + 1, updatedAt: new Date() }).where(eq(carts.id, cart.id));
     }
@@ -366,11 +389,15 @@ export async function clearCart(db: DB, userId: string, userRequest?: string) {
   });
 }
 
-export async function resetCart(tx: Tx, cart: CartRow) {
+export async function resetCart(tx: Tx, cart: CartRow, limits: InlineLimits = {}) {
   await tx.delete(cartItems).where(eq(cartItems.cartId, cart.id));
   await tx
     .update(carts)
-    .set({ restaurantId: null, maxTotal: null, maxEtaMinutes: null, extraAllergens: [], version: cart.version + 1, updatedAt: new Date() })
+    .set({
+      restaurantId: null, maxTotal: limits.max_total ?? null, maxEtaMinutes: limits.max_eta_minutes ?? null,
+      extraAllergens: parseExtraAllergens(limits.extra_allergens), orderDiet: limits.diet ?? null,
+      maxItemPrice: limits.max_item_price ?? null, version: cart.version + 1, updatedAt: new Date(),
+    })
     .where(eq(carts.id, cart.id));
 }
 
@@ -385,7 +412,7 @@ export async function resetCart(tx: Tx, cart: CartRow) {
 export async function setCartLimits(
   db: DB,
   userId: string,
-  input: { max_total?: number | null; max_eta_minutes?: number | null; extra_allergens?: string[]; user_request?: string },
+  input: { diet?: Diet; max_item_price?: number | null; max_total?: number | null; max_eta_minutes?: number | null; extra_allergens?: string[]; user_request?: string },
 ) {
   const extra = parseExtraAllergens(input.extra_allergens);
   return db.transaction(async (tx) => {
@@ -406,9 +433,25 @@ export async function setCartLimits(
         { max_eta_minutes: cart.maxEtaMinutes },
       );
     }
+    if (looser(cart.maxItemPrice, input.max_item_price) && !asksToRaiseItemCap(input.user_request, input.max_item_price ?? null)) {
+      throw new AppError(
+        "LIMIT_RAISE_NOT_ALLOWED",
+        `The user's price limit is ₹${cart.maxItemPrice} per dish and it stays. Offer a dish within it, or ask the user first and send their exact words in user_request (for example "${input.max_item_price ? `make it ₹${input.max_item_price} each` : "remove the per-dish limit"}").`,
+        { max_item_price: cart.maxItemPrice },
+      );
+    }
+    if (input.diet && isLooserDiet(input.diet, cart.orderDiet) && !asksForDiet(input.user_request, input.diet)) {
+      throw new AppError(
+        "LIMIT_RAISE_NOT_ALLOWED",
+        `The user asked for a ${cart.orderDiet} order and it stays. Offer a ${cart.orderDiet} dish, or ask the user first and send their exact words in user_request (for example "${input.diet} is fine today").`,
+        { diet: cart.orderDiet },
+      );
+    }
     const [updated] = await tx
       .update(carts)
       .set({
+        orderDiet: input.diet === undefined ? cart.orderDiet : input.diet === "nonveg" ? null : input.diet,
+        maxItemPrice: input.max_item_price === undefined ? cart.maxItemPrice : input.max_item_price,
         maxTotal: input.max_total === undefined ? cart.maxTotal : input.max_total,
         maxEtaMinutes: input.max_eta_minutes === undefined ? cart.maxEtaMinutes : input.max_eta_minutes,
         extraAllergens: mergeAllergens(cart.extraAllergens, extra),
@@ -421,19 +464,50 @@ export async function setCartLimits(
   });
 }
 
+/** Would this diet allow more than the one saved for the order? */
+const isLooserDiet = (next: Diet, saved: Diet | null) => saved != null && next !== saved && stricterDiet(next, saved) === saved;
+
+/** The limits in one message. A message that starts over describes the whole new order, so any diet in it counts. */
+function statedLimits(text: string, startsOver = false): InlineLimits {
+  return {
+    diet: startsOver ? requestedDiet(text) : orderDietFromText(text),
+    max_item_price: itemCapFromText(text),
+    extra_allergens: avoidedAllergens(text),
+    max_eta_minutes: etaCapFromText(text),
+  };
+}
+
 /**
- * Genie calls this with every user message BEFORE the model runs, so a stated budget
- * is saved even if the model forgets it. "Under 150" can only tighten the cap;
- * "increase my budget to 200" changes it. Returns the limits now saved on the cart.
+ * Genie calls this with every user message BEFORE the model runs, so a stated limit is
+ * saved even if the model forgets it. "Under 150" or "only veg" can only tighten a limit.
+ * "Increase my budget to 200" or "add a chicken dish too" changes it, through the same check
+ * as every other client. Returns the limits now saved on the cart.
  */
-export async function applyStatedBudget(db: DB, userId: string, userText: string) {
-  const said = budgetFromText(userText);
-  if (said?.kind === "cap") await tightenCartLimits(db, userId, { max_total: said.amount });
-  else if (said) {
-    const next = said.kind === "remove" ? null : said.amount;
-    const { active_limits } = await viewCart(db, userId);
-    if (active_limits.max_total !== next) await setCartLimits(db, userId, { max_total: next, user_request: userText });
+export async function applyStatedBudget(db: DB, userId: string, message: string) {
+  const userText = message.slice(0, 2000); // enough for any order, and a pasted book can't keep the server busy
+  if (asksToStartOver(userText)) {
+    const { active_limits } = await clearCart(db, userId, userText);
+    if (!asksToKeepLimits(userText)) return active_limits;
   }
+  const said = budgetFromText(userText);
+  const inline = statedLimits(userText);
+  const { profile, limits } = await loadUserContext(db, userId);
+  inline.extra_allergens = inline.extra_allergens?.filter((a) => !profile.allergens.includes(a));
+  if (said?.kind === "cap") inline.max_total = said.amount;
+  if (hasLimits(inline)) await tightenCartLimits(db, userId, inline);
+
+  const change: Parameters<typeof setCartLimits>[2] = {};
+  if (said && said.kind !== "cap") {
+    const next = said.kind === "remove" ? null : said.amount;
+    if (limits.maxTotal !== next) change.max_total = next;
+  }
+  if (limits.maxItemPrice != null) {
+    const next = asksToRaiseItemCap(userText, null) ? null : inline.max_item_price;
+    if (next === null || (next && next > limits.maxItemPrice && asksToRaiseItemCap(userText, next))) change.max_item_price = next;
+  }
+  const needs = dietNeeded(userText);
+  if (needs && isLooserDiet(needs, limits.orderDiet)) change.diet = needs;
+  if (Object.keys(change).length) await setCartLimits(db, userId, { ...change, user_request: userText });
   return (await viewCart(db, userId)).active_limits;
 }
 

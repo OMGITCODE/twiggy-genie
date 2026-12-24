@@ -10,9 +10,10 @@
  * and filter in TypeScript. That keeps the rules readable and testable.
  */
 import { eq, inArray } from "drizzle-orm";
+import type { Diet } from "@/db/schema";
 import type { DB } from "@/db/client";
 import { dishes, restaurants, type Dish, type Restaurant } from "@/db/schema";
-import { checkDishForUser } from "@/lib/domain/diet";
+import { avoidedAllergens, checkDishForUser, mergeAllergens, normalizeAllergens, requestedDiet, stricterDiet } from "@/lib/domain/diet";
 import { etaMinutes, haversineKm, travelMinutes } from "@/lib/domain/eta";
 import { sanitizeDescription } from "@/lib/domain/sanitize";
 import { matchScore, queryTokens, similarity, wantsSpicy } from "@/lib/domain/text";
@@ -23,6 +24,7 @@ export const RESTAURANTS_PER_PAGE = 5;
 export const DISHES_PER_RESTAURANT = 3;
 
 export type SearchParams = {
+  diet?: Diet;
   query?: string;
   cuisine?: string;
   max_price?: number;
@@ -83,18 +85,35 @@ async function loadCity(db: DB, city: string) {
   return { rs, byRestaurant };
 }
 
+/** Words around something to avoid: "no nuts", "tree nut free", "I'm allergic to milk" ("I'm" is read as "i m"). */
+const AVOIDING = /^(?:no|not|without|avoid|free|tree|m|allerg\w*)$/;
+
+/**
+ * "Gluten free veg pizza" looks for a pizza. The diet and what to avoid are filters, so they tighten the
+ * user's restrictions for this search. Returns the words that are left: the name of the food.
+ */
+function readQuery(ctx: UserContext, { query = "", diet }: { query?: string; diet?: Diet }): string[] {
+  const avoided = avoidedAllergens(query);
+  ctx.restrictions = {
+    diet: stricterDiet(stricterDiet(ctx.restrictions.diet, diet), requestedDiet(query)),
+    allergens: mergeAllergens(ctx.restrictions.allergens, avoided),
+  };
+  const isFilter = (word: string) => AVOIDING.test(word) || normalizeAllergens([word]).allergens.some((a) => avoided.includes(a));
+  return queryTokens(query).filter((word) => !avoided.length || !isFilter(word));
+}
+
 const dishOrder = (a: DishView, b: DishView) => b.rating - a.rating || a.price - b.price || a.dish_id.localeCompare(b.dish_id);
 
 export async function searchRestaurants(db: DB, userId: string, params: SearchParams) {
   const ctx = await loadUserContext(db, userId);
+  const tokens = readQuery(ctx, params);
   const { profile } = ctx;
   const user = { lat: profile.lat, lng: profile.lng };
   const { rs, byRestaurant } = await loadCity(db, profile.city);
 
   // Limits from the request can only tighten the limits stored on the cart.
-  const priceCap = lowerOf(params.max_price, ctx.limits.maxTotal);
+  const priceCap = lowerOf(params.max_price, lowerOf(ctx.limits.maxTotal, ctx.limits.maxItemPrice));
   const etaCap = lowerOf(params.max_eta_minutes, ctx.limits.maxEtaMinutes);
-  const tokens = params.query ? queryTokens(params.query) : [];
   // "spicy" (or Hinglish "teekha") in the text means spice level 3 or more, unless the caller set a filter.
   if (params.min_spice == null && params.query && wantsSpicy(params.query)) params = { ...params, min_spice: 3 };
   const cuisineFilter = params.cuisine?.trim().toLowerCase();
@@ -189,8 +208,15 @@ export async function searchRestaurants(db: DB, userId: string, params: SearchPa
     top_dishes: matches.slice(0, DISHES_PER_RESTAURANT),
   }));
 
+  const showExtras = hits.length === 0;
+  // An AI client may add a cuisine or a rating that the user never asked for. If that filter hides every match, say so.
+  const { cuisine, min_rating, ...withoutFilter } = params;
+  const fitWithoutFilter: number =
+    showExtras && (cuisine || min_rating) ? (await searchRestaurants(db, userId, { ...withoutFilter, page: 1 })).total_matches : 0;
+
+  const noMatch = tokens.length > 0 && !queryMatchedSomething && !fitWithoutFilter;
   let didYouMean: string[] = [];
-  if (tokens.length && !queryMatchedSomething) {
+  if (noMatch) {
     didYouMean = rs
       .map((r) => ({ name: r.name, s: similarity(r.name, params.query!) }))
       .filter((x) => x.s > 0.35)
@@ -199,7 +225,6 @@ export async function searchRestaurants(db: DB, userId: string, params: SearchPa
       .map((x) => x.name);
   }
 
-  const showExtras = hits.length === 0;
   return {
     city: profile.city,
     applied_rules: describeRules(ctx, priceCap, etaCap),
@@ -212,17 +237,19 @@ export async function searchRestaurants(db: DB, userId: string, params: SearchPa
     ...(showExtras && blocked.length ? { blocked_matches: blocked.slice(0, 5) } : {}),
     ...(showExtras && nearMisses.length ? { near_misses: nearMisses.sort(dishOrder).slice(0, 3) } : {}),
     ...(showExtras && closedMatches.length ? { closed_matches: closedMatches.slice(0, 3) } : {}),
-    ...(tokens.length && !queryMatchedSomething
-      ? { no_match: { code: "NO_MATCHING_RESTAURANT", query: params.query, did_you_mean: didYouMean } }
-      : {}),
-    message: searchMessage(hits.length, blocked.length, nearMisses.length, closedMatches.length, !queryMatchedSomething && tokens.length > 0),
+    ...(noMatch ? { no_match: { code: "NO_MATCHING_RESTAURANT", query: params.query, did_you_mean: didYouMean } } : {}),
+    message: searchMessage(hits.length, blocked.length, nearMisses.length, closedMatches.length, noMatch, fitWithoutFilter),
   };
 }
 
-function searchMessage(found: number, blocked: number, near: number, closed: number, noMatch: boolean): string {
+function searchMessage(found: number, blocked: number, near: number, closed: number, noMatch: boolean, fitWithoutFilter: number): string {
   if (found > 0) return `Found ${found} restaurant(s) with dishes that fit all the user's rules. Use dish_id values with add_to_cart.`;
   if (noMatch) return "Nothing in the user's city matches that name. Ask the user which restaurant or dish they meant (see did_you_mean). Do not guess.";
-  const parts = ["No dish fits every rule."];
+  const parts = [
+    fitWithoutFilter
+      ? `The cuisine or rating filter hides every match: ${fitWithoutFilter} restaurant(s) fit all the user's rules without it. Search again without it. If the user asked for that cuisine or rating, say that it has nothing for them, and let them choose something else.`
+      : "No dish fits every rule.",
+  ];
   if (blocked) parts.push("Some requested dishes are blocked by the user's allergies or diet (blocked_matches): explain this and never order them.");
   if (near) parts.push("near_misses break exactly one of the user's limits: you may suggest one, but ask before relaxing any limit.");
   if (closed) parts.push("Some matching restaurants are closed right now and cannot take orders.");
@@ -244,15 +271,15 @@ export function baseName(name: string): string {
   return name.replace(/\s*\((Regular|Large|Combo|Special)\)$/, "");
 }
 
-export async function getMenu(db: DB, userId: string, restaurantId: string, opts: { query?: string } = {}) {
+export async function getMenu(db: DB, userId: string, restaurantId: string, opts: { query?: string; diet?: Diet } = {}) {
   const ctx = await loadUserContext(db, userId);
+  const tokens = readQuery(ctx, opts);
   const user = { lat: ctx.profile.lat, lng: ctx.profile.lng };
   const [r] = await db.select().from(restaurants).where(eq(restaurants.id, restaurantId.trim().toUpperCase())).limit(1);
   if (!r) {
     throw new AppError("RESTAURANT_NOT_FOUND", `No restaurant with id ${restaurantId}. Use search_restaurants to find restaurant ids.`);
   }
   const menu = await db.select().from(dishes).where(eq(dishes.restaurantId, r.id));
-  const tokens = opts.query ? queryTokens(opts.query) : [];
 
   const eligible: DishView[] = [];
   const blockedCounts = { ALLERGEN_CONFLICT: 0, DIET_CONFLICT: 0 };
@@ -294,7 +321,7 @@ export async function getMenu(db: DB, userId: string, restaurantId: string, opts
       description: description.text,
       description_flagged: description.flagged,
     },
-    applied_rules: describeRules(ctx, ctx.limits.maxTotal, ctx.limits.maxEtaMinutes),
+    applied_rules: describeRules(ctx, lowerOf(ctx.limits.maxTotal, ctx.limits.maxItemPrice), ctx.limits.maxEtaMinutes),
     dishes: eligible,
     hidden_unsafe_dishes: blockedCounts,
     ...(blocked.length ? { blocked_matches: blocked } : {}),

@@ -40,7 +40,7 @@ in the service layer, and is tested once.
 | `profiles` | City, address, coordinates, diet, allergens, default budget. Edited only on the website. |
 | `auth_tokens` | Web sessions and MCP bearer tokens. Only a SHA-256 hash is stored. |
 | `restaurants`, `dishes` | Seeded from the dataset with the original ids (R001, D0001). |
-| `carts`, `cart_items` | One cart per user, one restaurant per cart, `version` counter, temporary limits. |
+| `carts`, `cart_items` | One cart per user, one restaurant per cart, `version` counter, temporary limits including `order_diet` and `max_item_price`. |
 | `cart_requests` | Retry keys: (user, request_id) primary key + operation. A repeated request changes nothing. |
 | `order_confirmations` | Created by `preview_order`. Bound to user, cart version, total and snapshot; holds the ₹2,000 challenge. |
 | `orders`, `order_items` | Order with planned status timestamps. Items copy name and price at purchase. |
@@ -64,18 +64,31 @@ restaurant 1:N dishes, dish 1:N cart_items / order_items.
 
 Allergens always win (an egg allergy blocks egg dishes even for non-veg users).
 User words are normalised: "peanuts" → peanut, "milk" → dairy, "prawns" → shellfish,
-"nuts" → peanut **and** tree_nut (safer than asking).
+"nuts" → peanut **and** tree_nut (safer than asking). A search text is read the same way: in "gluten free
+veg pizza" the food is "pizza", and the rest are filters.
 
 All checks go through one pure function, `checkDishForUser()` in `src/lib/domain/diet.ts`,
 used by search, menu, cart, preview and place order.
 
 ### Restriction policy
 
+**How a message is read.** `src/lib/domain/intent.ts` splits a message at commas, full stops and words like "and"
+or "but" (a dash, a bracket, a slash or an emoji counts like a comma), and calls each part a request, a question or a
+"no". Every rule below uses this one reading: saving a limit
+(`statedLimits`), changing one (`asksToRaiseBudget`, `asksToRelaxEta`, `asksForDiet`), starting over
+(`asksToStartOver`) and the limits Genie's own search may save (`searchCaps`). Two rules follow from it:
+
+1. A limit is **saved** from everything except questions.
+2. A limit gets **looser**, or the order starts over, only on a clear request. When in doubt the limit stays, and
+   Genie asks once more.
+
 | Restriction | Policy |
 |---|---|
 | Profile allergens | Cannot be removed through MCP (only on the website) |
-| Profile diet | Cannot be relaxed through MCP |
-| Extra allergens ("no peanuts today") | Added to the profile's list for this cart |
+| Profile diet | Always applies. The strictest of the profile, the order diet and a search or menu filter wins (Jain, then vegetarian, eggetarian, nonveg). The saved profile stays unchanged. |
+| Diet for this order ("only veg today") | Saved as `order_diet` only when the words are about the whole order. "A veg biryani and a chicken biryani" or "is this Jain?" saves nothing. It is relaxed only when the user's own words ask for something else ("add a chicken dish too", "remove the veg restriction"), and never below the profile. A dish that is only mentioned ("does this contain chicken?", "don't add chicken") doesn't relax it |
+| Price per dish ("₹200 each") | Saved as `max_item_price`, apart from `max_total` for the whole cart. "2 each" is a quantity, and a total next to it still counts. Raised or removed like a cap: only with the user's own words ("make it 250 each") |
+| Extra allergens ("no peanuts today", "don't add peanuts") | Added to the profile's list for this cart |
 | Profile default budget | Soft: a warning in the preview, one confirmation covers it |
 | Explicit spending cap ("under ₹300") | Hard: additions that break it are refused, cart kept as it was |
 | Budget stated in a chat message ("a dessert under 150") | Genie's code reads it from the user's words and saves it before the model runs (`src/lib/domain/limits.ts`). Added after eval failure #34 |
@@ -86,7 +99,8 @@ used by search, menu, cart, preview and place order.
 | "Suggest something else", "anything is fine", a yes to an alternative | Not a request to spend more: the cap stays |
 | Total above ₹2,000 | A second, separate confirmation (challenge) |
 | Order placed | Temporary limits reset |
-| `clear_cart` | Limits stay, or clearing would be a way around them. They reset only if the user asks to start over |
+| `clear_cart` | Limits stay, or clearing would be a way around them. An explicit restart ("start over", "can we start over?") clears old items and applies the new message's restrictions under a cart lock. Genie performs this before the model runs, so another clear in that turn preserves the limits. "Start over, don't add peanuts" does both. "Start over, same budget" removes the items and keeps the old limits. "Don't start over" keeps the cart, even if a model calls `clear_cart` anyway. |
+| A question ("will it arrive in 20 minutes?", "why is the total 450?") or a denial ("I'm not allergic to peanuts") | Saves nothing, even when the model searches with the number in the question. A limit saved by mistake refuses food the user asked for; a limit that is missed can still be saved by the model |
 
 ### ETA
 
@@ -144,6 +158,8 @@ saved cap on every tool, and the user still approves the total in the preview.
 Search returns at most 5 restaurants × 3 dishes per page, exact name matches first. When
 nothing fits it explains why: `blocked_matches` (unsafe, names only, no ids),
 `near_misses` (safe but break one limit), `closed_matches`, or `no_match` with `did_you_mean`.
+An AI client sometimes adds a cuisine or a rating the user never asked for. If that hides every match,
+the message says how many restaurants fit without it.
 
 ## 5. Checkout and the confirmation id
 

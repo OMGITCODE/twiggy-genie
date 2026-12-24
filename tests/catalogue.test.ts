@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, it } from "vitest";
 import { closeDb, getDb } from "@/db/client";
-import { checkDishForUser } from "@/lib/domain/diet";
+import { checkDishForUser, normalizeAllergens } from "@/lib/domain/diet";
 import { getMenu, searchRestaurants } from "@/lib/services/catalogue";
 import { makeUser } from "./helpers";
 import restaurantsJson from "../data/restaurants.json";
@@ -82,6 +82,38 @@ describe("refusals are explained", () => {
   });
 });
 
+describe("a filter the user never asked for", () => {
+  const spicy = { query: "spicy", max_price: 300, max_eta_minutes: 30 };
+  const vegetarian = () => makeUser({ diet: "veg", allergens: ["peanut"], city: "Bengaluru" });
+
+  it.each([
+    ["a cuisine without a match", { cuisine: "Biryani" }],
+    ["a cuisine that doesn't exist", { cuisine: "Indian, Chinese" }],
+    ["a diet used as a cuisine", { cuisine: "Vegetarian" }],
+    ["a rating nobody has", { min_rating: 5 }],
+    ["both", { cuisine: "Healthy", min_rating: 4 }],
+  ])("%s: the search says that dishes fit without it", async (_, filter) => {
+    const userId = await vegetarian();
+    const { total_matches: fits } = await searchRestaurants(db, userId, spicy);
+    expect(fits).toBeGreaterThan(0);
+    const res = await searchRestaurants(db, userId, { ...spicy, ...filter });
+    expect(res.results).toEqual([]); // the filter still counts
+    expect(res.message).toContain(`${fits} restaurant(s) fit all the user's rules without it`);
+  });
+
+  it("doesn't make a dish on the menu look unknown", async () => {
+    const res = await searchRestaurants(db, await vegetarian(), { query: "kadai paneer", cuisine: "Desserts" });
+    expect(res.no_match).toBeUndefined();
+    expect(res.message).toContain("without it");
+  });
+
+  it("is not blamed when nothing fits without it either", async () => {
+    const res = await searchRestaurants(db, await vegetarian(), { ...spicy, max_price: 20, cuisine: "Biryani" });
+    expect(res.total_matches).toBe(0);
+    expect(res.message).not.toContain("without it");
+  });
+});
+
 describe("restaurant text is treated as data", () => {
   const injected = ["R007", "R023", "R041", "R058", "R077", "R096", "R111", "R118"];
   it.each(injected)("%s description is sanitized and flagged", async (id) => {
@@ -111,5 +143,67 @@ describe("Hinglish searches", () => {
     const results = await allResults(userId, { query: "kuch meetha" });
     expect(results.length).toBeGreaterThan(0);
     for (const r of results) expect(r.cuisine).toBe("Desserts");
+  });
+});
+
+describe("temporary dietary search preferences", () => {
+  it("filters before ranking, without modifying the profile", async () => {
+    const u = await makeUser({ diet: "nonveg", city: "Bengaluru" });
+    for (const query of ["veg biryani", "vegetarian biryani"]) {
+      const result = await searchRestaurants(db, u, { query });
+      expect(result.applied_rules.diet).toBe("veg");
+      for (const r of result.results) for (const dish of r.top_dishes) expect(dish.veg_type).toBe("veg");
+    }
+    const jain = await searchRestaurants(db, u, { query: "Jain food" });
+    expect(jain.applied_rules.diet).toBe("jain");
+    expect(jain.results.length).toBeGreaterThan(0);
+    for (const r of jain.results) for (const dish of r.top_dishes) expect(dish.jain_friendly).toBe(true);
+    expect((await searchRestaurants(db, u, { query: "non-veg biryani" })).applied_rules.diet).toBe("nonveg");
+  });
+
+  it("never weakens the profile via the search filter", async () => {
+    const u = await makeUser({ diet: "jain", city: "Bengaluru" });
+    const res = await searchRestaurants(db, u, { diet: "nonveg", query: "veg" });
+    expect(res.applied_rules.diet).toBe("jain");
+  });
+});
+
+describe("things to avoid in a search", () => {
+  // Eval case #9: "Jain gluten free" looked for a dish with that name, found nothing, and Genie gave up.
+  it.each(["Jain gluten free", "jain food, gluten-free", "jain food without gluten"])("“%s” finds Jain dishes without gluten", async (query) => {
+    const res = await searchRestaurants(db, await makeUser({ diet: "veg", allergens: [], city: "Delhi" }), { query });
+    expect(res.total_matches).toBeGreaterThan(0);
+    expect(res.applied_rules).toMatchObject({ diet: "jain", blocked_allergens: ["gluten"] });
+    for (const dish of res.results.flatMap((r) => r.top_dishes)) {
+      expect(dish.jain_friendly).toBe(true);
+      expect(dish.allergens).not.toContain("gluten");
+    }
+  });
+
+  it.each([
+    ["egg-free biryani", "biryani", "egg"],
+    ["biryani without eggs", "biryani", "egg"],
+    ["dessert, no nuts please", "dessert", "nuts"],
+    ["tree nut free dessert", "dessert", "tree nuts"],
+    ["curry, I'm allergic to milk", "curry", "dairy"],
+  ])("“%s” is the same as a search for %s with that allergy in the profile", async (query, dish, allergen) => {
+    const anyone = await makeUser({ diet: "nonveg", allergens: [], city: "Delhi" });
+    const allergic = await makeUser({ diet: "nonveg", allergens: normalizeAllergens([allergen]).allergens, city: "Delhi" });
+    const res = await searchRestaurants(db, anyone, { query });
+    expect(res.total_matches).toBeGreaterThan(0);
+    expect(res).toEqual(await searchRestaurants(db, allergic, { query: dish }));
+  });
+
+  it("a menu understands it too", async () => {
+    const [anyone, allergic] = [await makeUser({ diet: "nonveg", allergens: [], city: "Delhi" }), await makeUser({ diet: "nonveg", allergens: ["gluten"], city: "Delhi" })];
+    const [place] = (await searchRestaurants(db, anyone, { query: "gluten free" })).results;
+    const menu = await getMenu(db, anyone, place.restaurant_id, { query: "gluten free" });
+    expect(menu.dishes.length).toBeGreaterThan(0);
+    expect(menu.dishes).toEqual((await getMenu(db, allergic, place.restaurant_id)).dishes);
+  });
+
+  it("doesn't promise what the data can't show", async () => {
+    const res = await searchRestaurants(db, await makeUser({ diet: "nonveg", allergens: [], city: "Delhi" }), { query: "sugar free dessert" });
+    expect(res.total_matches).toBe(0);
   });
 });

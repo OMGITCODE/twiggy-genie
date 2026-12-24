@@ -68,7 +68,10 @@ export async function signUp(db: DB, input: z.output<typeof signupSchema>): Prom
   if (existing.length) throw new AppError("EMAIL_TAKEN", "An account with this email already exists. Log in instead.", {}, 409);
   const passwordHash = await bcrypt.hash(input.password, 10);
   return db.transaction(async (tx) => {
-    const [user] = await tx.insert(users).values({ email: input.email, name: input.name, passwordHash }).returning({ id: users.id });
+    // Two tabs can pass the initial email check before either finishes hashing.
+    const [user] = await tx.insert(users).values({ email: input.email, name: input.name, passwordHash })
+      .onConflictDoNothing({ target: users.email }).returning({ id: users.id });
+    if (!user) throw new AppError("EMAIL_TAKEN", "An account with this email already exists. Log in instead.", {}, 409);
     await tx.insert(profiles).values(profileRow(user.id, input.profile));
     return user.id;
   });
