@@ -93,7 +93,7 @@ describe("nothing fits: the answer names one dish to offer instead", () => {
     const mumbai = await searchRestaurants(db, await makeUser({ diet: "veg", allergens: ["tree_nut"], city: "Mumbai" }), { query: "dessert", max_price: 150 });
     expect(mumbai.message).toContain("One dish that does fit every rule: Pani Puri (₹136, 26 min, Street Food) from Spice Point 50.");
     const hyderabad = await searchRestaurants(db, await makeUser({ diet: "veg", allergens: ["tree_nut"], city: "Hyderabad" }), { query: "dessert", max_price: 150 });
-    expect(hyderabad.message).toContain("there is nothing else to offer. The closest is Idli Sambar from Chaat Darbar 34: price ₹184 is over ₹150.");
+    expect(hyderabad.message).toContain("nothing fits, the closest is Idli Sambar from Chaat Darbar 34 (price ₹184 is over ₹150), and they can say \"increase my budget to ₹184\" to get it.");
   });
 
   it.each([

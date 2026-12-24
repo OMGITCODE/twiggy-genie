@@ -119,7 +119,7 @@ describe("the four chats", () => {
   it("#34, nothing at all under ₹150: said once, with the next step, and only the user can raise the limit", async () => {
     const { say, turns, limit, inCart, ordered } = await start("veg", ["tree_nut"], "Hyderabad");
     const first = await say("a dessert under 150", calls("search_restaurants", { query: "dessert", max_price: 150 }), says("There is no dessert in Hyderabad, and nothing else fits ₹150. Shall I look for something else?"));
-    expect(first.results).toContain("The closest is Idli Sambar from Chaat Darbar 34: price ₹184 is over ₹150.");
+    expect(first.results).toContain("the closest is Idli Sambar from Chaat Darbar 34 (price ₹184 is over ₹150)");
 
     const idli = dish("Idli Sambar", "Chaat Darbar 34");
     const second = await say(

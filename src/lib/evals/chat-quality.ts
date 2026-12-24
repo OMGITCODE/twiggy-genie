@@ -21,13 +21,13 @@ const showsProgress = (turn: SavedTurn) => turn.tools.some((name) => name === "p
 export function chatQuality(turns: SavedTurn[]): ChatQuality {
   const asked: string[] = [];
   let repeated = 0;
-  turns.forEach((turn, i) => {
+  for (const turn of turns) {
     const questions = questionsIn(turn.assistant);
-    if (!questions.length || showsProgress(turn)) return;
+    if (!questions.length || showsProgress(turn)) continue;
     const askedAlready = questions.some((q) => asked.some((before) => similarity(q, before) >= 0.8));
-    if (asked.length && (askedAlready || delegatedChoice(turns[i].user))) repeated++;
+    if (asked.length && (askedAlready || delegatedChoice(turn.user))) repeated++;
     asked.push(...questions);
-  });
+  }
   return { repeated_questions: repeated, left_open: turns.length >= MAX_TURNS && questionsIn(turns.at(-1)!.assistant).length > 0 };
 }
 

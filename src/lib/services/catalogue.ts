@@ -256,8 +256,8 @@ export async function searchRestaurants(db: DB, userId: string, params: SearchPa
     const [miss] = closest(safe.filter((o) => o.breaks.length === 1).map((o) => missOf(o.dish, o.r, o.breaks[0])));
     if (!miss) return "No other dish in the city fits either.";
     return (
-      `No other dish in the city fits every rule either, so there is nothing else to offer. The closest is ${miss.dish.name} from ${miss.dish.restaurant_name}: ${miss.why}. ` +
-      `Say this once, without a question.${miss.say ? ` If the user wants that dish, they can say "${miss.say}".` : ""}`
+      "No other dish in the city fits every rule either, so there is nothing else to offer. Tell the user all of this in one reply, without a question: " +
+      `nothing fits, the closest is ${miss.dish.name} from ${miss.dish.restaurant_name} (${miss.why})${miss.say ? `, and they can say "${miss.say}" to get it` : ""}.`
     );
   };
 
