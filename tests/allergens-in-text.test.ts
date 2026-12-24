@@ -63,7 +63,25 @@ const TOLD_IN_A_QUESTION: Record<string, string[]> = {
   "dairy, peanut": ["Is this safe given my peanut and dairy allergies?"],
   "dairy, peanut, soy": ["Is this safe for me, given that I have a peanut, soy and dairy allergy?"],
 };
+/** The question names the food, and the rest of the message tells the allergy. */
+const TOLD_NEXT_TO_A_QUESTION: Record<string, string[]> = {
+  peanut: [
+    "Does this contain peanuts? I'm allergic", "Does the lemon rice contain peanuts? I'm allergic to them.", "Is there peanut in this? I am severely allergic", "Does this contain peanuts, I'm allergic",
+    "Does this contain peanuts because I'm allergic?", "I'm allergic, does this have peanuts?", "Peanuts? I'm allergic", "Does this contain peanuts? My daughter has an allergy", "Is it peanut free? I'm allergic",
+    "Does it say anything about peanuts? I'm allergic", "Is there a peanut allergy warning? I have one", "Does the menu mention a peanut allergy? My son has one", "Does this contain peanut butter? I have a severe allergy",
+    "No peanuts, I'm allergic. Is it dairy free?", "Is it spicy? Does it have peanuts? I'm allergic, so please check",
+  ],
+  "peanut, tree_nut": ["Does this have nuts? I have an allergy", "Is this nut free? We have an allergy in the family, I'm allergic"],
+  "dairy, peanut": ["Does this contain peanuts or dairy? I'm allergic to both"],
+  "egg, peanut": ["Does this contain peanuts? I'm allergic. Also no eggs please"],
+  dairy: ["Does it have dairy? I can't have it", "Does this contain milk? My wife can't digest that", "Is there paneer in this? I'm allergic", "Does this contain peanuts? I have a dairy allergy"],
+  egg: ["Does it contain egg? My son is allergic", "Does this have eggs? I don't eat them"],
+  soy: ["Is there any soy sauce in this? I'm allergic to it", "Does this contain peanuts? I'm allergic to soy"],
+  shellfish: ["Does this contain prawns? I'm allergic"],
+};
 const NOTHING_TOLD = [
+  "Does this contain peanuts? I'm not allergic", "Does this contain peanuts? I don't think I'm allergic", "Does this contain peanuts? Nobody is allergic", "Does this contain peanuts? I have no allergies", "Does this contain peanuts? I don't have an allergy",
+  "Does this contain peanuts? I love them", "Does this contain eggs? I eat eggs", "Does this contain peanuts? I'm allergic to kiwi", "Am I allergic? Does this contain peanuts?", "Do you have egg fried rice? I'm allergic", "Does the paneer tikka come with rice? I can't eat it",
   "Is there a peanut butter allergy warning?", // from the review
   "Do you have a peanut allergy warning?", "Can you check if there's a peanut allergy warning?", "Show me the nut allergy info", "Which restaurants have a nut allergy warning?", "Any dairy or egg allergy warnings?", "Does it come with a nut allergy label?",
   "Does it say anything about a peanut allergy?", // from the last review: it asks what a text says
@@ -84,7 +102,7 @@ const NOTHING_SAVED = [
 ];
 
 describe("what the user can't or won't eat", () => {
-  it.each([...Object.entries(SAVED), ...Object.entries(TOLD_IN_A_QUESTION)].flatMap(([allergens, texts]) => texts.map((text) => [text, allergens])))("%s -> %s", (text, allergens) =>
+  it.each([...Object.entries(SAVED), ...Object.entries(TOLD_IN_A_QUESTION), ...Object.entries(TOLD_NEXT_TO_A_QUESTION)].flatMap(([allergens, texts]) => texts.map((text) => [text, allergens])))("%s -> %s", (text, allergens) =>
     expect(avoidedAllergens(text).sort().join(", ")).toBe(allergens));
   it.each([...NOTHING_SAVED, ...NOTHING_TOLD])("%s -> nothing", (text) => expect(avoidedAllergens(text)).toEqual([]));
 });
@@ -234,6 +252,16 @@ describe("a profile without dairy, and an allergy to a food named after its alle
     await chat(userId, "Does it say anything about my peanut allergy?");
     expect(blocked(await call("view_cart"))).toEqual(["dairy", "peanut"]);
     expect((await call("preview_order")).code).not.toBe("OK");
+  });
+
+  it("\"Does it contain peanuts? I'm allergic\" blocks peanut before the model answers", async () => {
+    const id = await kitchen;
+    const { userId, call } = await person("veg", ["dairy"], "Chennai");
+    gemini.replies = [says("Yes, it contains peanut.")];
+    await chat(userId, "Does the Podi Uttapam contain peanuts? I'm allergic");
+    expect(blocked(await call("view_cart"))).toEqual(["dairy", "peanut"]);
+    expect((await call("add_to_cart", { dish_id: id["Podi Uttapam"] })).code).toBe("ALLERGEN_CONFLICT");
+    expect((await call("add_to_cart", { dish_id: id["Plain Uttapam"] })).code).toBe("OK");
   });
 
   it("\"I don't have a soy sauce allergy\" adds nothing, and never takes soy out of the profile", async () => {
