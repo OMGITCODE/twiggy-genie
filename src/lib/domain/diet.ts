@@ -5,6 +5,7 @@
  */
 import type { Diet, VegType } from "@/db/schema";
 import { OPENERS, beginsNewThought, clausesOf, isClearRequest, plain, questionsOf, withoutQuestions, type Clause } from "./intent";
+import { budgetFromText, etaCapFromText, itemCapFromText } from "./limits";
 
 export const ALLERGENS = ["dairy", "gluten", "soy", "peanut", "tree_nut", "egg", "shellfish"] as const;
 export type Allergen = (typeof ALLERGENS)[number];
@@ -360,7 +361,7 @@ const wordsOf = (list: string) => list.split(LIST_JOINT).map((item) => item.trim
 const ALLERGIC_TO = /\b(?:allerg(?:ic|y|ies)|intoleran(?:t|ce)|sensitiv(?:e|ity))(?: to| is| are| includes?|(?<=allergic)(?! (?:and|or)\b)|(?=:)):? /g;
 /** "I'm not allergic to…". A "not" in another part doesn't count: "I don't eat meat and I'm allergic to nuts". */
 const isDenied = (before: string) =>
-  /\b(?:(?:not|dont|never)(?! (?:only|forget|ignore)\b)|isnt|arent|wasnt|doesnt|didnt|without|nobody|no one|none|neither|no longer)\b/.test(before.split(/,|\b(?:and|but|so|because)\b/).at(-1)!);
+  /\b(?:(?:not|dont|never)(?! (?:only|just|sure|certain|forget|ignore)\b)|isnt|arent|wasnt|doesnt|didnt|without|nobody|no one|none|neither|no longer)\b/.test(before.split(/,|\b(?:and|but|so|because)\b/).at(-1)!);
 
 const CANNOT_EAT = /\b(?:cant|cannot) (?:eat|have|take|tolerate|digest) /g;
 const AVOIDS = new RegExp(
@@ -384,37 +385,75 @@ const ASKS_ABOUT_ALLERGY = new RegExp(
 
 /** What such a text may hold: "anything", "any information on the menu", "a warning". */
 const SAYS_THINGS = String.raw`(?: (?:anything|something|much|more|any|an?|mention|info(?:rmation)?|details?|warnings?|notes?|notices?|(?:on|in) (?:the|its) \w+))*`;
+const MY_PROFILE = "my (?:profile|account|order|cart)";
+/** "A peanut allergy", "nut allergies", "being allergic to soy". Not "my peanut allergy": that one is told. */
 const AN_ALLERGY = String.raw`(?:(?:an?|any|being|having) )*(?!(?:the|my|our|your|his|her|their)\b)(?:${LIST} (?:allerg(?:y|ies)|intolerances?)|allerg(?:y|ies|ic) to ${LIST})`;
 /** "Does it say anything about a peanut allergy?" asks what a text says. One such question, wherever it stands in the message. */
 const ASKS_WHAT_IT_SAYS = new RegExp(
   String.raw`(?<=^\W{0,3}|[.!?;,:] |\b(?:and|but|so|also|then) )${OPENERS}(?:(?:can|could|would) you )?(?:please )?(?:(?:check|see|confirm|tell me|let me know|i (?:want|need|would like) to know) )?` +
-  String.raw`(?:(?:(?:what |if |whether )?(?:does|do|did|has|have)|what|if|whether) (?:it|they|you|(?:the|this|that|your)(?: \w+){1,3}?) (?:also |even )?(?:say|says|said|mentions?|states?|have|has|got)|(?:(?:if|whether) )?(?:is there|are there|theres?(?: is| are)?))` +
-  String.raw`${SAYS_THINGS} (?:about|of|regarding) ${AN_ALLERGY}(?: (?:and|or) ${AN_ALLERGY})*(?: (?:on|in) (?:the|this|its|your) \w+| anywhere| at all| please)*` +
-  String.raw`(?=\W*$|[.!?;,]| (?:and|or|but|so|because|since|as|given|considering|if|i am|im|ive|i have an?|my)\b)`, "g",
+  String.raw`(?:(?:(?:what |if |whether )?(?:does|do|did|has|have)|what|if|whether) (?:it|they|you|(?:the|this|that|your)(?: \w+){1,3}?|${MY_PROFILE}) (?:also |even )?(?:say|says|said|mentions?|states?|have|has|got)|(?:(?:if|whether) )?(?:is there|are there|theres?(?: is| are)?))` +
+  String.raw`${SAYS_THINGS} (?:about|on|of|regarding) ${AN_ALLERGY}(?: (?:and|or) ${AN_ALLERGY})*(?: (?:on|in) (?:(?:the|this|its|your) \w+|${MY_PROFILE})| anywhere| here| at all| please)*` +
+  String.raw`(?=\W*$|[.!?;,]| (?:and|or|but|so|because|since|as|given|considering|if|i am|im|ive|i have an?|my|also|what|how|which|is|does|can|add|order|show)\b)`, "g",
+);
+/** The same question about another one: "…? What about a soy allergy?", "…? Or dairy allergies?" */
+const ASKS_THE_SAME = new RegExp(String.raw`(?<=^|[.!?;,] )${OPENERS}(?:(?:what|how) about ${AN_ALLERGY}(?=\W*$|[.!?;,])|${AN_ALLERGY}(?=\?))`, "g");
+
+// ---- "…a peanut allergy? What about soy?", "…? I'm allergic to soy", "…? It's for my son": is the rest of the message about the same allergy? ----
+
+const WHO = String.raw`(?:i|we|he|she|they|someone|(?:my|our) \w+)`;
+const ANY_ALLERGY = String.raw`(?:(?!severe|serious|bad|strong|big)\w+ )?allerg(?:y|ies)`;
+/** "I'm not allergic to it", "nobody here has one", "I have no allergies". Not "I'm not sure if I'm allergic" or "I don't have a severe allergy". */
+const DENIES_ALLERGY = new RegExp(
+  String.raw`^(?:(?:(?:im|hes|shes|theyre|${WHO} (?:am|is|are)) (?:also |just )?not|i dont think (?:im|${WHO} (?:am|is|are))|(?:nobody|no one|none of \w+)(?: \w+)? (?:is|are)|${WHO} (?:isnt|arent)|not) (?:actually )?allergic(?: to [\w ]+)?|` +
+  String.raw`(?:${WHO} (?:actually )?(?:dont|do not|doesnt|does not)(?: actually)? have|(?:nobody|no one|none of \w+)(?: \w+)? (?:has|have)) (?:one|it|that|any|(?:(?:an?|any|that|this) )?${ANY_ALLERGY})|` +
+  String.raw`(?:${WHO} (?:have|has) )?no ${ANY_ALLERGY})(?: (?:here|at all|though|myself))*$`,
 );
 /** "I'm also allergic to soy", "I have it plus a soy allergy": the allergy that was asked about counts too. */
 const ONE_MORE = /\b(?:also|too|as well|both)\b/;
 const POINTS_BACK = /\b(?:it|that|those|them|these|one|same|mine)\b/;
-/** "I was diagnosed last year", "is it safe for my son?": about a person or their safety, so maybe about the allergy. */
-const ABOUT_SOMEONE = /\b(?:i|im|ive|me|mine|we|us|he|hes|him|she|shes|they|them|my|our|his|her|their|safe\w*|allerg\w*|react\w*)\b/;
-const ORDERS_FOOD = new RegExp(
-  String.raw`^${OPENERS}(?:(?:can|could|will|would) (?:you|i|we) |(?:i want|id like|i would like) to |lets )?(?:please )?(?:(?:add|order|get|give|show|bring|send|find|suggest|recommend|search)\b|(?:i want|id like|i would like|ill have) (?:an?|some|the|\d+) )`,
+/** Words that may be about that allergy, even in a question: a person, their safety, or a dish without it. */
+const MAY_BE_ABOUT_IT = new RegExp(
+  String.raw`\b(?:` +
+    [
+      String.raw`i|im|ive|me|mine|we|us|he|hes|him|his|she|shes|her|my|our|some(?:one|body)|any(?:one|body)|people|person|guests?|friends?|family|kids?|child(?:ren)?|eat\w*`,
+      String.raw`safe\w*|unsafe|ok|okay|fine|suitable|allowed|friendly|allerg(?:y|ies|ic)|react\w*|danger\w*|risk\w*|harm\w*|kill\w*|sick|problem\w*|doctors?|chef|(?<!\bdo )you (?:already )?know|they know|told|guarantee\w*|allergens? free|left out|serious\w*|severe\w*|care\w*|precaution\w*|worr\w*|sure|aware|noted?|handle\w*|traces?|contaminat\w*`,
+      String.raw`(?:without|not?|none|free|avoid\w*|remov\w*|skip\w*|swap\w*|replac\w*|leav(?:e|ing)|rid|(?:dont|doesnt|isnt|arent)(?! (?:it|they|this|that|you)\b))(?: \w+){0,2}? (?:it|that|them|those|these|any)|(?:without|none)$`,
+      String.raw`instead|(?:something|anything|one) (?:else|different)|(?:another|other|different) (?:ones?|dish|dishes|options?|places?|restaurants?)|alternative\w*|substitut\w*`,
+    ].join("|") + String.raw`)(?!\w)`,
 );
-/** What such words are part of without telling anything: "get me a dosa", "add it to my cart", "I'm vegetarian". */
-const ONLY_POLITE = /\b(?:give|get|show|bring|send|find) (?:me|us)\b|\b(?:my|our) (?:cart|order)\b|^(?:i want|im|i am|we are)\b/g;
-const STATES_BUDGET = /\b(?:budget|under|below|rupees|rs)\b.*\d/;
-const SMALL_TALK = new RegExp(String.raw`^${OPENERS}(?:thanks?|thank you|(?:im |i am )?(?:only |just )?(?:asking|curious|wondering|checking))? *$`);
+/** Here "I" and "my" are only part of an order: "get me a dosa", "add it to my cart", "can I order it?", "I'm vegetarian". */
+const PART_OF_AN_ORDER = /\b(?:give|get|show|bring|send|find|tell) (?:me|us)\b|\b(?:my|our) (?:cart|order)\b|^(?:can|could|may) (?:i|we) (?=(?:order|get|add|see)\b)|^(?:i want|i need|id like|i would like|im|i am|we are)\b/g;
+const ORDERS_FOOD = new RegExp(
+  String.raw`^(?:(?:can|could|will|would) (?:you|i|we) |(?:i want|id like|i would like) to |lets )?(?:please )?(?:(?:add|order|get|give|show|bring|send|find|suggest|recommend|search|deliver|check|see|tell me)\b|(?:i want|id like|i would like|ill have) (?:an?|some|something|the|\d+) )`,
+);
+const WITH_A_CONDITION = /\b(?:if|only|unless|until|which|no|nothing|warn\w*|that (?:\w+nt|is|are|has|have|does|do|will|can|contains?|says?))\b/;
+const SMALL_TALK = /^(?:thanks?(?: a lot)?|thank you|(?:i am |im |i was )?(?:only |just )?(?:asking|curious|wondering|checking)|check|tell me|let me know|much|sure|cool|great|nice|perfect|never ?mind|not now|no (?:thanks|problem|worries|hurry|rush))?(?: please| again)*$/;
 
-/** Is it clear that this part doesn't tell the allergy that was asked about? */
+/** "Hi", "ok" or "and also" at the start of a part. Not "no": "no soy please" says something. */
+const OPENING = new RegExp(`^${OPENERS.replace("|no|", "|")}`);
+const withoutOpening = (part: string) => `${part} `.replace(OPENING, "").trim();
+const isOrder = (text: string) => ORDERS_FOOD.test(text) && !WITH_A_CONDITION.test(text);
+const BEGINS_LIKE_A_QUESTION = new RegExp(`^${OPENERS}(?:is|are|do|does|did|has|what|which|any|how|when|where|who|why)\\b`);
+/** A question, or a part that begins like one: "does it say anything about peanuts, I'm allergic". */
+const isAsked = (c: Clause) => c.kind === "question" || BEGINS_LIKE_A_QUESTION.test(c.text);
+
+/**
+ * Is it clear that this part doesn't tell the allergy that was asked about? A question only asks, unless it is about a person or their safety.
+ * Anything else has to be something we know: another allergy, a no, an order, a diet, a budget, a time or a thank you.
+ */
 function tellsSomethingElse(c: Clause, i: number, all: Clause[]): boolean {
-  const { text } = c;
-  if (isDenied(text) && /\b(?:allerg\w*|(?:have|has|got) (?:one|it|that|any))\b/.test(text)) return true; // "I'm not allergic", "nobody has one"
-  if (avoidedAllergens(text).length > 0) return !ONE_MORE.test(text) && (c.kind === "question" || !POINTS_BACK.test(text)); // "I'm allergic to soy"
+  const text = withoutOpening(c.text);
+  if (SMALL_TALK.test(text) || DENIES_ALLERGY.test(text)) return true;
+  if (text.search(ASKS_WHAT_IT_SAYS) >= 0) return false; // too tangled to be sure
+  if (avoidedAllergens(text).length > 0) return !ONE_MORE.test(c.text) && (c.kind === "question" || !POINTS_BACK.test(text)); // "I'm allergic to soy"
+  const before = all[i - 1]?.text ?? "";
   if (i > 0 && c.joint !== ". " && text.split(" ").every(isKnown)) return true; // "…, dairy": it belongs to the part before it, which has passed already
-  if (/\ballerg/.test(all[i - 1]?.text ?? "") && isKnown(text.match(/^not (?:to )?(\w+)$/)?.[1] ?? "")) return true; // "…to soy, not peanuts"
-  if (STATES_BUDGET.test(text) || SMALL_TALK.test(`${text} `)) return true;
-  if (ABOUT_SOMEONE.test(text.replace(new RegExp(`^${OPENERS}`), "").replace(ONLY_POLITE, ""))) return false;
-  return c.kind === "question" || (c.kind === "request" && (ORDERS_FOOD.test(text) || !!dietNamed(dietWords(text))));
+  if (/\ballerg/.test(before) && isKnown(text.match(/^not (?:to )?(\w+)$/)?.[1] ?? "")) return true; // "…to soy, not peanuts"
+  if (!/\b(?:allerg|react|safe)/.test(text) && (budgetFromText(text) || itemCapFromText(text) || orderDietFromText(text) || eatsEggs(text))) return true; // "my budget is 300", "I don't eat meat"
+  if (MAY_BE_ABOUT_IT.test(text.replace(PART_OF_AN_ORDER, ""))) return false;
+  if (isAsked(c) || (c.asked && !/^(?:can|could|will|would|may|please)\b/.test(text))) return true; // "what about soy?", but "can you keep that in mind?" is a wish
+  if (c.continues && isOrder(withoutOpening(before)) && /^(?:(?:an?|the|some|extra|\d+) [\w ]+|\w+)$/.test(text)) return !WITH_A_CONDITION.test(text); // "add a dosa and a coffee"
+  return isOrder(text) || !!dietNamed(dietWords(text)) || etaCapFromText(text) !== undefined;
 }
 
 /**
@@ -423,8 +462,10 @@ function tellsSomethingElse(c: Clause, i: number, all: Clause[]): boolean {
  * clearly about something else: "it's for my son" or "I was diagnosed last year" may be about this allergy.
  */
 function withoutTextQuestions(said: string): string {
-  const rest = said.replace(ASKS_WHAT_IT_SAYS, "");
-  return rest === said || !clausesOf(rest).every(tellsSomethingElse) ? said : rest;
+  const without = said.replace(ASKS_WHAT_IT_SAYS, "");
+  if (without === said) return said;
+  const rest = without.replace(ASKS_THE_SAME, (question) => (question.split(/\W+/).some((word) => word && isKnown(word)) ? "" : question));
+  return clausesOf(rest).every(tellsSomethingElse) ? rest : said;
 }
 
 /** The words that say whose allergy it is. A "don't" belongs to them, so that "I don't have a nut allergy" is still read as a no. */
@@ -450,7 +491,6 @@ function toldIn(text: string): string {
 
 // ---- "Does this contain peanuts? I'm allergic": the question names the food, the rest tells the allergy ----
 
-const WHO = String.raw`(?:i|we|he|she|they|someone|(?:my|our) \w+)`;
 const IT = "(?:it|this|that|them|these|those|both|one|either|any)(?: of (?:them|these|those))?";
 const THOUGHT_ENDS = String.raw`(?=\W*$|[,.!?;]| (?:so|and|but|because|please|pls|today|do|does|is|are|can|could)\b)`;
 /** An allergy that doesn't say to what: "I'm allergic", "my son is allergic to them", "I have an allergy", "I can't have it". */
@@ -460,10 +500,7 @@ const UNNAMED_ALLERGY = new RegExp(
   String.raw`${WHO} (?:(?:really|just|also|still) )?(?:(?:cant|cannot) (?:eat|have|take|tolerate|digest)|(?:dont|do not|doesnt|never) eat) ${IT})${THOUGHT_ENDS}`,
 );
 /** "Is there a peanut allergy warning? I have one." */
-const HAS_IT = new RegExp(String.raw`(?<!\b(?:do|does) )\b(?:ive|${WHO} (?:(?:do|does|also|really) )?(?:have|has))(?: got)? (?:it|that|one)${THOUGHT_ENDS}`);
-
-/** A question, or a part that begins like one: "does it say anything about peanuts, I'm allergic". */
-const isAsked = (c: Clause) => c.kind === "question" || new RegExp(`^${OPENERS}(?:is|are|do|does|did|has|what|which|any)\\b`).test(c.text);
+const HAS_IT = new RegExp(String.raw`(?<!\b(?:do|does) )\b(?:ive|${WHO} (?:(?:do|does|also|really) )?(?:have|has))(?: got)? (?:it|that|one|both|them|those)${THOUGHT_ENDS}`);
 
 /** The allergens that the questions in `text` are about. "Do you have egg fried rice?" asks for a dish, so it names none. */
 function askedAbout(text: string): string[] {
