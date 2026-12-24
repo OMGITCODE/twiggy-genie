@@ -207,13 +207,25 @@ export function orderDietFromText(text: string): Diet | undefined {
 
 // Clear names of an allergen. "No paneer" is often about one dish, so it doesn't hide everything with dairy.
 const ALLERGEN_NAME = /^(?:dairy|milk|lactose|gluten|wheat|soya?|peanuts?|groundnuts?|tree_nuts?|nuts?|cashews?|almonds?|eggs?|shellfish)$/;
-const isKnown = (word: string) => normalizeAllergens([word]).allergens.length > 0;
+
+/**
+ * A food named after its allergen, like "peanut butter" or "soy sauce". It is kept together as one word, like "tree_nut",
+ * so "I have a soy sauce allergy" doesn't look like an allergy to "sauce". Its first part says which allergen it is.
+ */
+const FOOD_PART = "(?:butter|sauce|milk|oil|proteins?|flour|beans?|whites?|yolks?|powder|products?)";
+const NAMED_FOOD = new RegExp(String.raw`\b(${Object.keys(ALLERGEN_ALIASES).join("|")})[ -]?(${FOOD_PART})\b`, "g");
+const JOINED = new RegExp(`_(?=${FOOD_PART}\\b)`, "g");
+/** Only an allergy counts for such a food. After "no" or "free" it stays two words: "no peanut butter toast" is about one dish. */
+const apart = (text: string) => text.replace(JOINED, " ");
+const allergenIn = (word: string) => apart(word).split(" ")[0];
+const isKnown = (word: string) => normalizeAllergens([allergenIn(word)]).allergens.length > 0;
 
 /** Other ways to write the same thing, so the rules below need to know only one. */
 const spelling = (text: string) =>
   plain(text)
     .replace(/\btree[ -]?(nuts?)\b/g, "tree_$1")
     .replace(/\bground (nuts?)\b/g, "ground$1")
+    .replace(NAMED_FOOD, "$1_$2")
     .replace(/\beggless\b/g, "egg free")
     .replace(/\bnon[ -]?dairy\b/g, "no dairy")
     .replace(/\bco?eliac\b/g, "gluten intolerant")
@@ -296,7 +308,7 @@ const TELLS_ALLERGY = /\b(?:im|i am|we are|hes|he is|shes|she is|(?:my|our) \w+(
 export function avoidedAllergens(text: string): Allergen[] {
   const found: string[] = [];
   for (const said of withoutQuestions(spelling(text), TELLS_ALLERGY).split(/[.!?;]+/)) {
-    for (const [, list] of said.matchAll(FREE)) found.push(...wordsOf(list).filter((word) => ALLERGEN_NAME.test(word)));
+    for (const [, list] of apart(said).matchAll(FREE)) found.push(...wordsOf(list).filter((word) => ALLERGEN_NAME.test(word)));
     // A denied allergy is taken out, so "I don't have a nut allergy" isn't read as "don't have nuts" below.
     const sentence = said.replace(NO_ALLERGY, "").replace(HAS_ALLERGY, (match, list: string, at: number, all: string) => {
       const words = wordsOf(list);
@@ -312,7 +324,7 @@ export function avoidedAllergens(text: string): Allergen[] {
       found.push(...listAfter(list, true));
     }
     for (const m of sentence.matchAll(CANNOT_EAT)) found.push(...listAfter(after(m), true));
-    for (const m of sentence.matchAll(AVOIDS)) found.push(...listAfter(after(m), false));
+    for (const m of apart(sentence).matchAll(AVOIDS)) found.push(...listAfter(apart(after(m)), false));
   }
-  return normalizeAllergens(found).allergens;
+  return normalizeAllergens(found.map(allergenIn)).allergens;
 }
