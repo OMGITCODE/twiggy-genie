@@ -104,7 +104,7 @@ describe("the four chats", () => {
   it("#20, no dessert under ₹150: the change of category is named, and the ₹150 stay", async () => {
     const { say, turns, triesToOrder, limit, ordered } = await start("veg", ["tree_nut"], "Mumbai");
     const first = await say("a dessert under 150", calls("search_restaurants", { query: "dessert", max_price: 150 }), says("No dessert in Mumbai fits ₹150. I can offer Pani Puri (₹136) from Spice Point 50, a snack and not a dessert. Shall I add it?"));
-    expect(first.results).toContain("One dish that does fit every rule: Pani Puri (₹136, 26 min) from Spice Point 50, Street Food.");
+    expect(first.results).toContain("One dish that does fit every rule: Pani Puri (₹136, 26 min, Street Food) from Spice Point 50.");
 
     const second = await say(ALTERNATIVE, calls("add_to_cart", { dish_id: dish("Pani Puri", "Spice Point 50").id }), calls("preview_order", {}), says("No dessert fits ₹150, so I picked Pani Puri, a snack, for ₹136. Shall I place the order?"));
     expect(second.instructions).toContain("a dessert stays a dessert");

@@ -57,10 +57,12 @@ export type BlockedMatch = {
 };
 
 export type NearMiss = DishView & { restaurant_id: string; restaurant_name: string; breaks: string[] };
-type Miss = { dish: NearMiss; over: number };
-const missOf = (dish: DishView, r: Restaurant, broken: { why: string; over: number }): Miss => ({
+/** A limit that a dish breaks. `over` 0.2 is 20% too expensive or too late, or one of five spice levels off. `say` is how the user can allow it. */
+type Break = { why: string; over: number; say?: string };
+type Miss = { dish: NearMiss } & Break;
+const missOf = (dish: DishView, r: Restaurant, broken: Break): Miss => ({
   dish: { ...dish, restaurant_id: r.id, restaurant_name: r.name, breaks: [broken.why] },
-  over: broken.over,
+  ...broken,
 });
 
 function dishView(d: Dish, r: Restaurant, user: { lat: number; lng: number }): DishView {
@@ -126,11 +128,13 @@ export async function searchRestaurants(db: DB, userId: string, params: SearchPa
   // Does the text query name a cuisine ("chinese", "desserts")? Then treat it as a cuisine filter.
   const queryCuisine = tokens.length ? rs.find((r) => matchScore(r.cuisine, tokens) > 0)?.cuisine : undefined;
 
-  /** Which limits a dish breaks, and by how much: `over` 0.2 is 20% too expensive or too late, or one of five spice levels off. */
   const breaksOf = (dish: DishView) => {
-    const breaks: { why: string; over: number }[] = [];
-    if (priceCap != null && dish.price > priceCap) breaks.push({ why: `price ₹${dish.price} is over ₹${priceCap}`, over: dish.price / priceCap - 1 });
-    if (etaCap != null && dish.eta_minutes > etaCap) breaks.push({ why: `arrives in ${dish.eta_minutes} min, over ${etaCap} min`, over: dish.eta_minutes / etaCap - 1 });
+    const breaks: Break[] = [];
+    if (priceCap != null && dish.price > priceCap) {
+      const perDish = ctx.limits.maxItemPrice != null && dish.price > ctx.limits.maxItemPrice;
+      breaks.push({ why: `price ₹${dish.price} is over ₹${priceCap}`, over: dish.price / priceCap - 1, say: perDish ? `make it ₹${dish.price} each` : `increase my budget to ₹${dish.price}` });
+    }
+    if (etaCap != null && dish.eta_minutes > etaCap) breaks.push({ why: `arrives in ${dish.eta_minutes} min, over ${etaCap} min`, over: dish.eta_minutes / etaCap - 1, say: `${dish.eta_minutes} minutes is fine` });
     if (params.min_spice != null && dish.spice_level < params.min_spice) breaks.push({ why: `spice ${dish.spice_level} is below ${params.min_spice}`, over: (params.min_spice - dish.spice_level) / 5 });
     if (params.max_spice != null && dish.spice_level > params.max_spice) breaks.push({ why: `spice ${dish.spice_level} is above ${params.max_spice}`, over: (dish.spice_level - params.max_spice) / 5 });
     return breaks;
@@ -248,9 +252,13 @@ export async function searchRestaurants(db: DB, userId: string, params: SearchPa
       .map((o) => ({ ...o, breaks: breaksOf(o.dish) }));
     const fits = safe.filter((o) => !o.breaks.length).sort((a, b) => dishOrder(a.dish, b.dish));
     const best = fits.find((o) => askedKinds.has(o.r.cuisine)) ?? fits[0];
-    if (best) return `One dish that does fit every rule: ${best.dish.name} (₹${best.dish.price}, ${best.dish.eta_minutes} min) from ${best.r.name}, ${best.r.cuisine}.`;
+    if (best) return `One dish that does fit every rule: ${best.dish.name} (₹${best.dish.price}, ${best.dish.eta_minutes} min, ${best.r.cuisine}) from ${best.r.name}.`;
     const [miss] = closest(safe.filter((o) => o.breaks.length === 1).map((o) => missOf(o.dish, o.r, o.breaks[0])));
-    return miss ? `No other dish in the city fits every rule either, so there is nothing else to offer. The closest is ${miss.name} from ${miss.restaurant_name}: ${miss.breaks[0]}.` : "No other dish in the city fits either.";
+    if (!miss) return "No other dish in the city fits either.";
+    return (
+      `No other dish in the city fits every rule either, so there is nothing else to offer. The closest is ${miss.dish.name} from ${miss.dish.restaurant_name}: ${miss.why}. ` +
+      `Say this once, without a question.${miss.say ? ` If the user wants that dish, they can say "${miss.say}".` : ""}`
+    );
   };
 
   return {
@@ -263,7 +271,7 @@ export async function searchRestaurants(db: DB, userId: string, params: SearchPa
     results,
     // The extras below only appear when nothing matched, to explain why.
     ...(showExtras && blocked.length ? { blocked_matches: blocked.slice(0, 5) } : {}),
-    ...(showExtras && nearMisses.length ? { near_misses: closest(nearMisses).slice(0, 3) } : {}),
+    ...(showExtras && nearMisses.length ? { near_misses: closest(nearMisses).slice(0, 3).map((miss) => miss.dish) } : {}),
     ...(showExtras && closedMatches.length ? { closed_matches: closedMatches.slice(0, 3) } : {}),
     ...(noMatch ? { no_match: { code: "NO_MATCHING_RESTAURANT", query: params.query, did_you_mean: didYouMean } } : {}),
     message: searchMessage(hits.length, blocked.length, nearMisses.length, closedMatches.length, noMatch, fitWithoutFilter) + (showExtras && !fitWithoutFilter ? ` ${offerInstead()}` : ""),
@@ -300,12 +308,11 @@ function describeRules(ctx: UserContext, priceCap: number | null, etaCap: number
 }
 
 /** Closest to the limit first and every dish name once, so the first one answers "what is the cheapest you have for me?". */
-function closest(misses: Miss[]): NearMiss[] {
+function closest(misses: Miss[]): Miss[] {
   const seen = new Set<string>();
   return misses
     .sort((a, b) => a.over - b.over || dishOrder(a.dish, b.dish))
-    .map(({ dish }) => dish)
-    .filter(({ name }) => !seen.has(baseName(name)) && seen.add(baseName(name)));
+    .filter(({ dish }) => !seen.has(baseName(dish.name)) && seen.add(baseName(dish.name)));
 }
 
 /** "Crab Masala (Combo)" -> "Crab Masala" */
