@@ -134,10 +134,18 @@ const POLITE = new RegExp(`^${OPENERS}(?:can|could|will|would|may|shall) (?:you|
 /** Clear enough to loosen a limit or to start over, now. "Remove my budget?", "maybe…", "if I raise it to 500" and "later" are not. */
 export const isClearRequest = (c: Clause) => c.kind === "request" && !UNSURE.test(c.text) && (!c.asked || POLITE.test(c.text));
 
-/** The message without its questions, for rules that read whole phrases. `keep` matches the questions that also tell something. */
-export function withoutQuestions(text: string, keep?: RegExp): string {
-  let told = false;
-  return clausesOf(text)
-    .filter((c) => (told = !!keep?.test(c.text) || (told && c.continues)) || c.kind !== "question")
-    .map((c) => c.joint.replace(/,$/, ", ") + c.text).join("");
+/** The message without its questions, for rules that read whole phrases. */
+export const withoutQuestions = (text: string) => joined(clausesOf(text).filter((c) => c.kind !== "question"));
+
+/** Only the questions, each with the parts that belong to it: "is this safe given my nut", " and dairy allergies". */
+export function questionsOf(text: string): string[] {
+  const questions: Clause[][] = [];
+  let open = false;
+  for (const c of clausesOf(text)) {
+    if (open && c.continues && kindOf(c.text, c.asked) !== "question") questions.at(-1)!.push(c);
+    else if ((open = c.kind === "question")) questions.push([c]);
+  }
+  return questions.map(joined);
 }
+
+const joined = (clauses: Clause[]) => clauses.map((c) => c.joint.replace(/,$/, ", ") + c.text).join("");

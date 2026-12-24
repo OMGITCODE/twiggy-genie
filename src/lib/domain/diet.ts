@@ -4,7 +4,7 @@
  * place order) calls checkDishForUser(), so the rule lives in one spot.
  */
 import type { Diet, VegType } from "@/db/schema";
-import { OPENERS, beginsNewThought, clausesOf, isClearRequest, plain, withoutQuestions, type Clause } from "./intent";
+import { OPENERS, beginsNewThought, clausesOf, isClearRequest, plain, questionsOf, withoutQuestions, type Clause } from "./intent";
 
 export const ALLERGENS = ["dairy", "gluten", "soy", "peanut", "tree_nut", "egg", "shellfish"] as const;
 export type Allergen = (typeof ALLERGENS)[number];
@@ -301,13 +301,40 @@ const AVOIDS = new RegExp(
       String.raw`(?:(?<!\b(?:you|they) )dont|(?<!\b(?:you|they) do )not|never|doesnt|shouldnt|mustnt) (?:add|include|put|use|want|contain|have|serve|send|order|eat|(?:give|get)(?: me)?)`,
     ].join("|") + ") ", "g");
 
-/** "Is this safe if I'm allergic to nuts?" is a question, but it also tells an allergy. */
-const TELLS_ALLERGY = /\b(?:im|i am|we are|hes|he is|shes|she is|(?:my|our) \w+(?: is)?) (?:\w+ )?allergic to\b/;
+// ---- Questions: "Is this safe given my nut allergy?" asks about the dish, but it also tells an allergy ----
+
+/** After "allergy" these words name a text or a risk, not somebody's allergy: "a peanut allergy warning". */
+const NOTE = "(?:warnings?|alerts?|notices?|labels?|signs?|symbols?|stickers?|icons?|info(?:rmation)?|details?|lists?|statements?|disclaimers?|advice|polic(?:y|ies)|risks?)";
+/** These tell no allergy: "is there a peanut allergy warning?", "show me the nut allergy info", "do I have a nut allergy?", "what is a nut allergy?" */
+const ASKS_ABOUT_ALLERGY = new RegExp(
+  String.raw`\b(?:(?:do|does) (?:i|we|he|she|they|anyone|(?:my|our) \w+) have|what(?:s| is| are)) ${LIST} (?:allerg(?:y|ies)|intolerances?)(?=\W*$| (?:on|in|saved|listed|set)\b)|` +
+  String.raw`\b(?:(?:is|are) there|if theres?(?: is| are)?|any|whats?(?: is| are)?|wheres?(?: is| are)?|show|see|read|check|find|(?:do|does|which)(?: \w+){1,3}? (?:have|has))(?: (?:me|us|the|an?|any|your|their))*(?: \w+)?? ${LIST} (?:allerg(?:y|ies)|intolerances?) ${NOTE}\b`, "g");
+
+/** The words that say whose allergy it is. A "don't" belongs to them, so that "I don't have a nut allergy" is still read as a no. */
+const WHOSE = [
+  "im|i am|we are|hes|he is|shes|she is|theyre|they are|whos|who (?:is|are)|being",
+  "my|our|his|her|their|mujhe|hume|hame|mere|meri",
+  String.raw`ive|(?:(?:not|dont|doesnt|didnt|never|nobody|no one|none)(?: \w+){0,2}? )?(?:have|has)`,
+  "with|given|considering|despite|due to|because of",
+  String.raw`(?:safe|ok|okay|fine|good|suitable|alright|bad|dangerous|risky)(?: \w+){0,3}? for`,
+].join("|");
+const TELLS_ALLERGY = new RegExp(
+  String.raw`\b(?:${WHOSE}) (?:[\w-]+,? ){0,7}?(?:allerg(?:y|ies|ic)|intoleran(?:t|ces?)|sensitiv(?:e|ity))\b(?! ${NOTE}\b)|(?<=, )${LIST} allerg(?:y|ies)\W*$|` + // "is this ok, nut allergy?"
+    // "Is this ok if I can't eat eggs?" also tells one. "Do you know why I can't eat eggs?" only asks.
+    String.raw`(?<!\bwhy )\b(?:i|we|he|she|they|who|(?:my|our) \w+) (?:\w+ )?(?:(?:cant|cannot) (?:eat|have|take|tolerate|digest)|(?:dont|do not|doesnt|never) eat|avoid) `,
+);
+
+/** What the message tells: everything but its questions, and from a question the part that begins with "my allergy", "I have…" or "I'm allergic". */
+function toldIn(text: string): string {
+  const said = spelling(text).replace(ASKS_ABOUT_ALLERGY, "");
+  const inQuestions = questionsOf(said).map((question) => question.slice(question.match(TELLS_ALLERGY)?.index ?? question.length));
+  return [withoutQuestions(said), ...inQuestions].join(". ");
+}
 
 /** Everything the user says to avoid in this order: "no peanuts", "don't add nuts", "allergic to both peanuts and eggs", "nut and gluten free". */
 export function avoidedAllergens(text: string): Allergen[] {
   const found: string[] = [];
-  for (const said of withoutQuestions(spelling(text), TELLS_ALLERGY).split(/[.!?;]+/)) {
+  for (const said of toldIn(text).split(/[.!?;]+/)) {
     for (const [, list] of apart(said).matchAll(FREE)) found.push(...wordsOf(list).filter((word) => ALLERGEN_NAME.test(word)));
     // A denied allergy is taken out, so "I don't have a nut allergy" isn't read as "don't have nuts" below.
     const sentence = said.replace(NO_ALLERGY, "").replace(HAS_ALLERGY, (match, list: string, at: number, all: string) => {

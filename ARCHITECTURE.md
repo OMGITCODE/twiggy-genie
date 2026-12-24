@@ -78,7 +78,8 @@ or "but" (a dash, a bracket, a slash or an emoji counts like a comma), and calls
 (`statedLimits`), changing one (`asksToRaiseBudget`, `asksToRelaxEta`, `asksForDiet`), starting over
 (`asksToStartOver`) and the limits Genie's own search may save (`searchCaps`). Two rules follow from it:
 
-1. A limit is **saved** from everything except questions.
+1. A limit is **saved** from everything except questions. An allergy is saved from a question too, if the question tells
+   whose it is: "is this safe given my nut allergy?" Only that part of the question is read.
 2. A limit gets **looser**, or the order starts over, only on a clear request. When in doubt the limit stays, and
    Genie asks once more.
 
@@ -88,7 +89,7 @@ or "but" (a dash, a bracket, a slash or an emoji counts like a comma), and calls
 | Profile diet | Always applies. The strictest of the profile, the order diet and a search or menu filter wins (Jain, then vegetarian, eggetarian, nonveg). The saved profile stays unchanged. |
 | Diet for this order ("only veg today") | Saved as `order_diet` only when the words are about the whole order. "A veg biryani and a chicken biryani" or "is this Jain?" saves nothing. It is relaxed only when the user's own words ask for something else ("add a chicken dish too", "remove the veg restriction"), and never below the profile. A dish that is only mentioned ("does this contain chicken?", "don't add chicken") doesn't relax it |
 | Price per dish ("₹200 each") | Saved as `max_item_price`, apart from `max_total` for the whole cart. "2 each" is a quantity, and a total next to it still counts. Raised or removed like a cap: only with the user's own words ("make it 250 each") |
-| Extra allergens ("no peanuts today", "allergic to both peanuts and dairy", "nut and egg free") | Added to the profile's list for this cart. The whole list is read, whatever stands before, between or after the names. Here a missed word is worse than a word too many, so an unclear "no nuts" counts |
+| Extra allergens ("no peanuts today", "allergic to both peanuts and dairy", "nut and egg free") | Added to the profile's list for this cart. The whole list is read, whatever stands before, between or after the names. Here a missed word is worse than a word too many, so an unclear "no nuts" counts. "Is there a peanut allergy warning?" and "do I have a nut allergy?" only ask, so they add nothing |
 | Profile default budget | Soft: a warning in the preview, one confirmation covers it |
 | Explicit spending cap ("under ₹300") | Hard: additions that break it are refused, cart kept as it was |
 | Budget stated in a chat message ("a dessert under 150") | Genie's code reads it from the user's words and saves it before the model runs (`src/lib/domain/limits.ts`). Added after eval failure #34 |
