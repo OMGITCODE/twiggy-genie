@@ -13,7 +13,7 @@ import { eq, inArray } from "drizzle-orm";
 import type { Diet } from "@/db/schema";
 import type { DB } from "@/db/client";
 import { dishes, restaurants, type Dish, type Restaurant } from "@/db/schema";
-import { avoidedAllergens, checkDishForUser, mergeAllergens, normalizeAllergens, requestedDiet, stricterDiet } from "@/lib/domain/diet";
+import { avoidedAllergens, checkDishForUser, mergeAllergens, normalizeAllergens, requestedDiet, stricterDiet, type DishCheck } from "@/lib/domain/diet";
 import { etaMinutes, haversineKm, travelMinutes } from "@/lib/domain/eta";
 import { sanitizeDescription } from "@/lib/domain/sanitize";
 import { matchScore, queryTokens, similarity, wantsSpicy } from "@/lib/domain/text";
@@ -143,6 +143,7 @@ export async function searchRestaurants(db: DB, userId: string, params: SearchPa
   type Hit = { r: Restaurant; score: number; matches: DishView[] };
   const hits: Hit[] = [];
   const blocked: BlockedMatch[] = [];
+  const withEgg = new Set<string>(); // blocked only because of egg, which the name often doesn't say
   const nearMisses: Miss[] = [];
   const closedMatches: { restaurant_id: string; name: string }[] = [];
   const askedKinds = new Set<string>(); // the cuisines of everything that matches the words, even if it can't be ordered
@@ -166,6 +167,7 @@ export async function searchRestaurants(db: DB, userId: string, params: SearchPa
 
       const safety = checkDishForUser(d, ctx.restrictions);
       if (!safety.ok) {
+        if (dishScore > 0 && isBlockedByEgg(safety)) withEgg.add(baseName(d.name));
         // Only explain blocked dishes the user named directly (e.g. "egg fried rice").
         if (dishScore > 0 && !blocked.some((b) => b.name === baseName(d.name) && b.restaurant === r.name)) {
           blocked.push({
@@ -274,9 +276,12 @@ export async function searchRestaurants(db: DB, userId: string, params: SearchPa
     ...(showExtras && nearMisses.length ? { near_misses: closest(nearMisses).slice(0, 3).map((miss) => miss.dish) } : {}),
     ...(showExtras && closedMatches.length ? { closed_matches: closedMatches.slice(0, 3) } : {}),
     ...(noMatch ? { no_match: { code: "NO_MATCHING_RESTAURANT", query: params.query, did_you_mean: didYouMean } } : {}),
-    message: searchMessage(hits.length, blocked.length, nearMisses.length, closedMatches.length, noMatch, fitWithoutFilter) + (showExtras && !fitWithoutFilter ? ` ${offerInstead()}` : ""),
+    message: searchMessage(hits.length, blocked.length, nearMisses.length, closedMatches.length, noMatch, fitWithoutFilter) + (showExtras ? sayEgg(withEgg) : "") + (showExtras && !fitWithoutFilter ? ` ${offerInstead()}` : ""),
   };
 }
+
+const isBlockedByEgg = (check: DishCheck) => !check.ok && check.code === "DIET_CONFLICT" && check.dishType === "egg";
+const sayEgg = (names: Set<string>) => (names.size ? ` Made with egg, but without meat: ${[...names].slice(0, 3).join(", ")}.` : "");
 
 function searchMessage(found: number, blocked: number, near: number, closed: number, noMatch: boolean, fitWithoutFilter: number): string {
   if (found > 0) return `Found ${found} restaurant(s) with dishes that fit all the user's rules. Use dish_id values with add_to_cart.`;
@@ -333,6 +338,7 @@ export async function getMenu(db: DB, userId: string, restaurantId: string, opts
   const eligible: DishView[] = [];
   const blockedCounts = { ALLERGEN_CONFLICT: 0, DIET_CONFLICT: 0 };
   const blocked: BlockedMatch[] = [];
+  const withEgg = new Set<string>();
   for (const d of menu) {
     if (tokens.length && matchScore(d.name, tokens) === 0) continue;
     const safety = checkDishForUser(d, ctx.restrictions);
@@ -340,6 +346,7 @@ export async function getMenu(db: DB, userId: string, restaurantId: string, opts
       eligible.push(dishView(d, r, user));
     } else {
       blockedCounts[safety.code]++;
+      if (tokens.length && isBlockedByEgg(safety)) withEgg.add(baseName(d.name));
       if (tokens.length && !blocked.some((b) => b.name === baseName(d.name))) {
         blocked.push({
           name: baseName(d.name),
@@ -374,12 +381,12 @@ export async function getMenu(db: DB, userId: string, restaurantId: string, opts
     dishes: eligible,
     hidden_unsafe_dishes: blockedCounts,
     ...(blocked.length ? { blocked_matches: blocked } : {}),
-    message: !r.isOpen
+    message: (!r.isOpen
       ? "This restaurant is closed and cannot take orders. Suggest another restaurant."
       : !deliverable
         ? `This restaurant is in ${r.city}, outside the user's delivery city (${ctx.profile.city}). It cannot be ordered from.`
         : eligible.length
           ? "Only dishes that fit the user's diet and allergies are listed. Use dish_id with add_to_cart."
-          : "No dish on this menu fits the user's diet and allergies.",
+          : "No dish on this menu fits the user's diet and allergies.") + sayEgg(withEgg),
   };
 }

@@ -9,7 +9,7 @@
 import { and, eq } from "drizzle-orm";
 import type { DB, Queryable, Tx } from "@/db/client";
 import { cartItems, cartRequests, carts, dishes, restaurants, type Diet, type Dish, type Restaurant } from "@/db/schema";
-import { asksForDiet, avoidedAllergens, checkDishForUser, dietNeeded, mergeAllergens, normalizeAllergens, orderDietFromText, requestedDiet, stricterDiet } from "@/lib/domain/diet";
+import { asksForDiet, avoidedAllergens, checkDishForUser, dietNeeded, isNamedAfterEggs, leavesEggsOpen, mergeAllergens, normalizeAllergens, orderDietFromText, requestedDiet, stricterDiet } from "@/lib/domain/diet";
 import { etaMinutes } from "@/lib/domain/eta";
 import { asksToKeepCart, asksToKeepLimits, asksToRaiseBudget, asksToRaiseItemCap, asksToRelaxEta, asksToStartOver, budgetFromText, etaCapFromText, itemCapFromText } from "@/lib/domain/limits";
 import { AppError } from "@/lib/errors";
@@ -376,7 +376,8 @@ export async function clearCart(db: DB, userId: string, userRequest?: string) {
     const text = userRequest ?? "";
     const startsOver = asksToStartOver(text);
     const budget = startsOver ? budgetFromText(text) : null;
-    const said = startsOver ? { ...statedLimits(text, true), max_total: budget && budget.kind !== "remove" ? budget.amount : undefined } : undefined;
+    const { profile } = await loadUserContext(tx, userId);
+    const said = startsOver ? { ...statedLimits(text, profile.diet, true), max_total: budget && budget.kind !== "remove" ? budget.amount : undefined } : undefined;
     if (startsOver && !asksToKeepLimits(text)) {
       await resetCart(tx, cart, said);
     } else {
@@ -467,10 +468,14 @@ export async function setCartLimits(
 /** Would this diet allow more than the one saved for the order? */
 const isLooserDiet = (next: Diet, saved: Diet | null) => saved != null && next !== saved && stricterDiet(next, saved) === saved;
 
-/** The limits in one message. A message that starts over describes the whole new order, so any diet in it counts. */
-function statedLimits(text: string, startsOver = false): InlineLimits {
+/**
+ * The limits in one message. A message that starts over describes the whole new order, so any diet in it counts.
+ * `known` is the diet we already have. If it is without meat, "I don't eat meat" adds nothing to it: an eggetarian keeps the eggs.
+ */
+function statedLimits(text: string, known: Diet, startsOver = false): InlineLimits {
+  const diet = (startsOver ? requestedDiet(text) : undefined) ?? orderDietFromText(text);
   return {
-    diet: startsOver ? requestedDiet(text) : orderDietFromText(text),
+    diet: known !== "nonveg" && leavesEggsOpen(text) ? undefined : diet,
     max_item_price: itemCapFromText(text),
     extra_allergens: avoidedAllergens(text),
     max_eta_minutes: etaCapFromText(text),
@@ -490,9 +495,11 @@ export async function applyStatedBudget(db: DB, userId: string, message: string)
     if (!asksToKeepLimits(userText)) return active_limits;
   }
   const said = budgetFromText(userText);
-  const inline = statedLimits(userText);
-  const { profile, limits } = await loadUserContext(db, userId);
+  const { profile, limits, restrictions } = await loadUserContext(db, userId);
+  const inline = statedLimits(userText, restrictions.diet);
   inline.extra_allergens = inline.extra_allergens?.filter((a) => !profile.allergens.includes(a));
+  // "I don't eat meat" keeps eggs out until we know more. An Egg Biryani in the cart tells us.
+  if (inline.diet && leavesEggsOpen(userText) && (await viewCart(db, userId)).items.some((item) => isNamedAfterEggs(item.name))) inline.diet = "eggetarian";
   if (said?.kind === "cap") inline.max_total = said.amount;
   if (hasLimits(inline)) await tightenCartLimits(db, userId, inline);
 

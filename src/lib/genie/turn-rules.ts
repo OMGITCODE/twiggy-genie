@@ -60,9 +60,9 @@ export function leftOpen(messages: ModelMessage[]): LeftOpen {
   return said.some((text) => text.includes("?")) ? "a question" : null;
 }
 
-/** `maxTotal` is the limit that is saved after this message was read. */
-export function turnRules(userText: string, maxTotal: number | null, open: LeftOpen): string {
-  const rules: string[] = [];
+/** `maxTotal` is the limit that is saved after this message was read. `aboutEggs` is the rule from eggs.ts, if there is one. */
+export function turnRules(userText: string, maxTotal: number | null, open: LeftOpen, aboutEggs = ""): string {
+  const rules: string[] = aboutEggs ? [aboutEggs] : [];
   const choice = delegatedChoice(userText);
   if (choice && open === "an order") {
     rules.push(

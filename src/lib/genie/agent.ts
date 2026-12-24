@@ -17,12 +17,13 @@ import { and, eq } from "drizzle-orm";
 import type { DB } from "@/db/client";
 import { orderConfirmations } from "@/db/schema";
 import { asksToStartOver, budgetFromText, onlyAsksAboutMinutes, statedNumbers } from "@/lib/domain/limits";
-import { applyStatedBudget, tightenCartLimits } from "@/lib/services/cart";
+import { applyStatedBudget, tightenCartLimits, viewCart } from "@/lib/services/cart";
 import { CHALLENGE_TTL_MS } from "@/lib/services/checkout";
 import { getProfile } from "@/lib/services/users";
 import { fetchCityWeather, weatherSuggestion, type WeatherHint } from "@/lib/domain/weather";
 import { buildMcpServer } from "@/mcp/server";
 import { isClearYes } from "./consent";
+import { eggRule, eggsInChat } from "./eggs";
 import { availableModels, markFailed, markWorking, msUntilAvailable } from "./model-health";
 import { leftOpen, turnRules } from "./turn-rules";
 
@@ -327,7 +328,10 @@ export async function startGenie({ db, userId, messages, lastUserText, firstMode
   const profile = await getProfile(db, userId);
   const weatherPromise = fetchCityWeather(profile.city).then((w) => weatherSuggestion(w, profile.city));
   // Save a stated budget from the user's own words before the model runs.
-  const limits = await applyStatedBudget(db, userId, lastUserText);
+  // A yes to "Do you eat eggs?" is read as "eggs are fine", by the same rules, so it can allow eggs but never meat or an allergen.
+  const eggs = eggsInChat(messages);
+  const limits = await applyStatedBudget(db, userId, eggs === "yes" ? `Eggs are fine. ${lastUserText}` : lastUserText);
+  const aboutEggs = eggRule(eggs, limits, profile.diet, eggs === "open" ? (await viewCart(db, userId)).items : []);
 
   // Connect an MCP client to our own MCP server (same tools as external clients).
   const server = buildMcpServer(db, userId);
@@ -410,7 +414,7 @@ export async function startGenie({ db, userId, messages, lastUserText, firstMode
   const used: ModelUse = { id: modelOrder(firstModel)[0], skipped: [] };
   const result = streamText({
     model: genieModel(used, firstModel),
-    instructions: systemPrompt(profile, new Date(), weather, limits) + turnRules(lastUserText, limits.max_total, leftOpen(messages)),
+    instructions: systemPrompt(profile, new Date(), weather, limits) + turnRules(lastUserText, limits.max_total, leftOpen(messages), aboutEggs),
     messages,
     tools,
     stopWhen: isStepCount(MAX_STEPS),

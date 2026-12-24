@@ -128,9 +128,11 @@ const REJECTED = new RegExp(
   String.raw`\b(?:(?:not|except|isnt|allergic to|instead of|other than|(?:any|every)thing but|remove|cancel|skip|replace|swap|change|take out|get rid of|(?:cant|cannot) (?:want|like|need|eat|add|have))(?: (?:a|an|the|my|any|only|to be))* ${FOOD}\b|` +
     String.raw`(?:no|without|avoid|(?:dont|do not|never) (?:want|like|need|eat|add|have|include|put|use|give me|order|get))(?: (?:a|an|the|my|any|only|to be))* (?:${FOOD}\b|(?:\w+${LISTED} )+${FOOD}\b${LIST_END}))` +
     String.raw`(?:${LISTED} ${FOOD}${LIST_END})*`, "g");
-/** One spelling for each diet, without what the user rejected: "no chicken, only vegetarian" becomes ", only veg". */
-const dietWords = (text: string) =>
-  plain(text).replace(/\bnon[ ,-]*veg(?:etarian)?\b/g, "nonveg").replace(/\bveg(?:etarians?|gie)?\b/g, "veg").replace(REJECTED, "");
+const MEAT_NO = new RegExp(String.raw`\b(?:${MEAT}) no(?=\W*$|[,.!?;])`, "g"); // "eggs yes, meat no"
+/** One spelling for each diet. */
+const dietSpelling = (text: string) => plain(text).replace(/\bnon[ ,-]*veg(?:etarian)?\b/g, "nonveg").replace(/\bveg(?:etarians?|gie)?\b/g, "veg");
+/** The same without what the user rejected: "no chicken, only vegetarian" becomes ", only veg". */
+const dietWords = (text: string) => dietSpelling(text).replace(REJECTED, "").replace(MEAT_NO, "");
 
 /** Meat or egg named in `words`. Eggs the user is allergic to are not a wish for eggs. */
 function animalFood(words: string, avoided: Allergen[]): Diet | undefined {
@@ -149,7 +151,7 @@ const ASKS_FOR_DISH = new RegExp(
 /** Asks for facts, even when it begins like an order: "show me the ingredients of the chicken biryani". */
 const ASKS_FOR_FACTS = /\b(?:ingredients?|contain\w*|calories|recipe|made (?:of|with)|tell|explain|describe|know|why|how|which|whats?|whether)\b/;
 /** Talks about a dish instead of ordering it: "this has chicken", "my friend ate fish yesterday". */
-const TALKS_ABOUT = new RegExp(`^${OPENERS}(?:my|our|his|her)\\b|\\b(?:i|im|ive|we|you|he|she|its?|this|that|thats|these|those|they|theres?|is|are|was|has|had|have|does|did|ate|yesterday|last|hai|isme)\\b`);
+const TALKS_ABOUT = new RegExp(`^${OPENERS}(?:my|our|his|her)\\b|\\b(?:i|im|ive|we|weve|you|he|she|its?|this|that|thats|these|those|they|theres?|is|are|was|has|had|have|does|did|ate|yesterday|last|hai|isme)\\b`);
 
 /** A clear request for food, or just the name of a dish: "2 butter chicken". A dish that is only mentioned doesn't count. */
 const asksForDish = (c: Clause) =>
@@ -209,15 +211,71 @@ const ORDER_DIET = [
 const firstMatch = (patterns: RegExp[], texts: string[]) =>
   patterns.flatMap((pattern) => texts.map((t) => t.match(pattern)?.[1])).find(Boolean) as Diet | undefined;
 
-/**
- * A diet for the WHOLE order: "only veg today", "we are vegetarian", "Jain food please".
- * "A veg pizza" names one dish, so it says nothing about the rest of the order.
- */
-export function orderDietFromText(text: string): Diet | undefined {
+/** A diet that the user names for the whole order. */
+export function namedDiet(text: string): Diet | undefined {
   if (!requestedDiet(text)) return undefined;
   const words = dietWords(text);
   return firstMatch(ORDER_DIET, [withoutQuestions(words)]) ?? firstMatch(MY_DIET, questionsOf(words));
 }
+
+/**
+ * A diet for the WHOLE order: "only veg today", "we are vegetarian", "Jain food please", "I don't eat meat".
+ * "A veg pizza" names one dish, so it says nothing about the rest of the order.
+ */
+export function orderDietFromText(text: string): Diet | undefined {
+  const named = namedDiet(text);
+  if (named || !saysNoMeat(text) || wants("nonveg", text)) return named; // "I don't eat meat, but my friend wants chicken"
+  return eatsEggs(text) ? "eggetarian" : "veg";
+}
+
+// ---- "I don't eat meat": no meat for sure, but it doesn't say whether eggs are fine ----
+
+const START = `(?:^|[,.!?;] )${OPENERS}`;
+/** "Meat", "fish or meat", "non-veg food". */
+const ANY_MEAT = `(?:(?:${MEAT}|${EGG}|seafood|beef|pork)${LISTED} )*(?:any )?(?:meat|nonveg)(?: (?:food|items?|dishes|products?))?`;
+/** Not "I don't eat meat on Tuesdays", "…that often" or "…unless it's halal". */
+const ALWAYS = String.raw`(?! (?:on|every\w*|at (?!all\b)|during|often|much|daily|usually|unless|when|before|after|until|till|from|with|which|that|a lot|if (?:its|it is|it isnt))\b)`;
+/** The user, about themselves. Not "why do you think I…" or "usually I…". The "I" can be missing at the start: "dont eat meat". */
+const I_DO =
+  String.raw`(?:(?<!\b(?:why|says?|said|think|thought|assumed?|not that|usually|normally|generally|sometimes|mostly|on \w+days?|at home),? )\b(?:i|we|ive|weve) |${START})` +
+  "(?:(?:really|just|actually|personally|also|still|have) )*";
+/** The user's own diet, so it counts inside a question too: "what do you suggest if I don't eat meat?" */
+const I_EAT_NO_MEAT = [
+  String.raw`${I_DO}(?:dont|do not|never|cant|cannot|no longer) (?:(?:really|actually|ever|even) )?eat (?:any )?${ANY_MEAT}\b${ALWAYS}`,
+  String.raw`${I_DO}(?:avoid|stopped eating|quit eating|gave up|given up) ${ANY_MEAT}\b${ALWAYS}`,
+  String.raw`${I_DO}(?:dont|do not) (?:want|like|need|have|take) (?:any )?${ANY_MEAT}${DIET_ENDS}`, // not "I don't want meat pizza"
+  String.raw`\b(?:im|i am|we are) not (?:an? )?(?:big )?(?:meat|nonveg)[ -]?eaters?\b`,
+].map((pattern) => new RegExp(pattern));
+/** "No meat please", "something without meat", "anything but meat", "non-veg nahi khata". */
+const NO_MEAT = [
+  `${START}no (?:more )?${ANY_MEAT}${DIET_ENDS}`,
+  String.raw`\b(?:food|meals?|lunch|dinner|breakfast|snacks?|dishes|\w+thing) (?:without|with no|but|except) ${ANY_MEAT}(?:${DIET_ENDS}| (?:is|works)\b)`,
+  String.raw`${START}(?:(?:main|mai|hum|ham)(?: log)? )?(?:meat|nonveg) (?:nahi|nahin|nhi) (?:kha+t[aei]|chahiye)\b`,
+].map((pattern) => new RegExp(pattern));
+
+function saysNoMeat(text: string): boolean {
+  const said = dietSpelling(text);
+  return [...I_EAT_NO_MEAT, ...NO_MEAT].some((p) => p.test(withoutQuestions(said))) || questionsOf(said).some((question) => I_EAT_NO_MEAT.some((p) => p.test(question)));
+}
+
+const I_EAT = String.raw`\b(?:i|we)(?: (?:do|can|only|still|also|just))* (?:eat|take)(?: only)? `;
+/** A clear request for a dish that needs this diet, "eggs are fine", or "I eat eggs". */
+const wants = (diet: "eggetarian" | "nonveg", text: string) =>
+  dietNeeded(text) === diet || clausesOf(dietWords(text)).some((c) => isClearRequest(c) && new RegExp(`${I_EAT}(?:${diet === "nonveg" ? MEAT : EGG})\\b`).test(c.text));
+
+const EXCEPT_EGGS = new RegExp(String.raw`\b(?:meat|nonveg)(?: food)?,? (?:except|other than|apart from)(?: for)? (?:${EGG})\b`);
+/** Did the user clearly say that eggs are fine? */
+export const eatsEggs = (text: string): boolean =>
+  !avoidedAllergens(text).includes("egg") && !/\b(?:neither|nor)\b/i.test(text) && (wants("eggetarian", text) || EXCEPT_EGGS.test(dietSpelling(text)));
+
+/**
+ * Meat is out, but we can't tell whether eggs are fine. They stay out too until the user says so, because
+ * a dish can have egg without its name saying it, like a brownie. Genie asks when it matters (genie/eggs.ts).
+ */
+export const leavesEggsOpen = (text: string): boolean => !namedDiet(text) && orderDietFromText(text) === "veg" && !avoidedAllergens(text).includes("egg");
+
+/** "Egg Biryani" says it, "Chocolate Brownie" doesn't. */
+export const isNamedAfterEggs = (dish: string): boolean => has(EGG, dish.toLowerCase());
 
 // Clear names of an allergen. "No paneer" is often about one dish, so it doesn't hide everything with dairy.
 const ALLERGEN_NAME = /^(?:dairy|milk|lactose|gluten|wheat|soya?|peanuts?|groundnuts?|tree_nuts?|nuts?|cashews?|almonds?|eggs?|shellfish)$/;
