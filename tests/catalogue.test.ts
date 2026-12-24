@@ -82,6 +82,29 @@ describe("refusals are explained", () => {
   });
 });
 
+describe("nothing fits: the answer names one dish to offer instead", () => {
+  it("of the same kind if possible: a Chinese dish without egg instead of egg fried rice", async () => {
+    const res = await searchRestaurants(db, await makeUser({ diet: "nonveg", allergens: ["egg"], city: "Bengaluru" }), { query: "egg fried rice" });
+    expect(res.message).toMatch(/One dish that does fit every rule: .+ \(₹\d+, \d+ min\) from .+, Chinese\./);
+    expect(res.message).not.toMatch(/\bD\d{4}\b/); // an offer, so there is no id to add it with
+  });
+
+  it("inside every limit, or else the closest one, and says that nothing else fits", async () => {
+    const mumbai = await searchRestaurants(db, await makeUser({ diet: "veg", allergens: ["tree_nut"], city: "Mumbai" }), { query: "dessert", max_price: 150 });
+    expect(mumbai.message).toContain("One dish that does fit every rule: Pani Puri (₹136, 26 min) from Spice Point 50, Street Food.");
+    const hyderabad = await searchRestaurants(db, await makeUser({ diet: "veg", allergens: ["tree_nut"], city: "Hyderabad" }), { query: "dessert", max_price: 150 });
+    expect(hyderabad.message).toContain("there is nothing else to offer. The closest is Idli Sambar from Chaat Darbar 34: price ₹184 is over ₹150.");
+  });
+
+  it("near misses are the closest first, every dish once", async () => {
+    const res = await searchRestaurants(db, await makeUser({ diet: "veg", allergens: ["tree_nut"], city: "Hyderabad" }), { max_price: 150 });
+    const prices = res.near_misses!.map((d) => d.price);
+    expect(prices).toEqual([...prices].sort((a, b) => a - b));
+    expect(prices[0]).toBe(184);
+    expect(new Set(res.near_misses!.map((d) => d.name.replace(/ \(.*/, ""))).size).toBe(3);
+  });
+});
+
 describe("a filter the user never asked for", () => {
   const spicy = { query: "spicy", max_price: 300, max_eta_minutes: 30 };
   const vegetarian = () => makeUser({ diet: "veg", allergens: ["peanut"], city: "Bengaluru" });
