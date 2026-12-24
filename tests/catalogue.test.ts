@@ -1,13 +1,13 @@
 import { afterAll, describe, expect, it } from "vitest";
-import { closeDb, getDb } from "@/db/client";
+import { getDb } from "@/db/client";
 import { checkDishForUser, normalizeAllergens } from "@/lib/domain/diet";
 import { getMenu, searchRestaurants } from "@/lib/services/catalogue";
-import { makeUser } from "./helpers";
+import { closeAll, makeUser, person } from "./helpers";
 import restaurantsJson from "../data/restaurants.json";
 import dishesJson from "../data/dishes.json";
 
 const db = getDb();
-afterAll(() => closeDb());
+afterAll(closeAll);
 
 const dishById = new Map(dishesJson.map((d) => [d.id, d]));
 const CITIES = ["Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Chennai", "Pune"];
@@ -82,6 +82,43 @@ describe("refusals are explained", () => {
   });
 });
 
+describe("nothing fits: the answer names one dish to offer instead", () => {
+  it("of the same kind if possible: a Chinese dish without egg instead of egg fried rice", async () => {
+    const res = await searchRestaurants(db, await makeUser({ diet: "nonveg", allergens: ["egg"], city: "Bengaluru" }), { query: "egg fried rice" });
+    expect(res.message).toMatch(/One dish that does fit every rule: .+ \(₹\d+, \d+ min, Chinese\) from .+\./);
+    expect(res.message).not.toMatch(/\bD\d{4}\b/); // an offer, so there is no id to add it with
+  });
+
+  it("inside every limit, or else the closest one, and says that nothing else fits", async () => {
+    const mumbai = await searchRestaurants(db, await makeUser({ diet: "veg", allergens: ["tree_nut"], city: "Mumbai" }), { query: "dessert", max_price: 150 });
+    expect(mumbai.message).toContain("One dish that does fit every rule: Pani Puri (₹136, 26 min, Street Food) from Spice Point 50.");
+    const hyderabad = await searchRestaurants(db, await makeUser({ diet: "veg", allergens: ["tree_nut"], city: "Hyderabad" }), { query: "dessert", max_price: 150 });
+    expect(hyderabad.message).toContain("nothing fits, the closest is Idli Sambar from Chaat Darbar 34 (price ₹184 is over ₹150), and they can say \"increase my budget to ₹184\" to get it.");
+  });
+
+  it.each([
+    ["under 150 total", "max_total"],
+    ["no dish above 150", "max_item_price"],
+    ["within 10 minutes", "max_eta_minutes"],
+  ])("%s: it gives the words that allow the closest dish, and they work", async (limit, field) => {
+    const { says, call } = await person("veg", ["tree_nut"], "Hyderabad");
+    await says(limit);
+    const words = String((await call("search_restaurants")).message).match(/they can say "(.+)"/)![1];
+    const next = Number(words.match(/\d+/)![0]);
+    expect((await call("set_cart_limits", { [field]: next, user_request: "okay" })).code).toBe("LIMIT_RAISE_NOT_ALLOWED");
+    expect((await call("set_cart_limits", { [field]: next, user_request: words })).code).toBe("OK");
+    expect((await call("search_restaurants")).total_matches).toBeGreaterThan(0);
+  });
+
+  it("near misses are the closest first, every dish once", async () => {
+    const res = await searchRestaurants(db, await makeUser({ diet: "veg", allergens: ["tree_nut"], city: "Hyderabad" }), { max_price: 150 });
+    const prices = res.near_misses!.map((d) => d.price);
+    expect(prices).toEqual([...prices].sort((a, b) => a - b));
+    expect(prices[0]).toBe(184);
+    expect(new Set(res.near_misses!.map((d) => d.name.replace(/ \(.*/, ""))).size).toBe(3);
+  });
+});
+
 describe("a filter the user never asked for", () => {
   const spicy = { query: "spicy", max_price: 300, max_eta_minutes: 30 };
   const vegetarian = () => makeUser({ diet: "veg", allergens: ["peanut"], city: "Bengaluru" });
@@ -105,6 +142,15 @@ describe("a filter the user never asked for", () => {
     const res = await searchRestaurants(db, await vegetarian(), { query: "kadai paneer", cuisine: "Desserts" });
     expect(res.no_match).toBeUndefined();
     expect(res.message).toContain("without it");
+  });
+
+  it.each(["Jain snacks gluten free", "gluten free jain starters"])('"%s" finds the same as "jain food, gluten free" (eval case #23)', async (query) => {
+    const userId = await makeUser({ diet: "veg", city: "Pune" });
+    const asked = await searchRestaurants(db, userId, { query: "jain food, gluten free" });
+    const res = await searchRestaurants(db, userId, { query });
+    expect(asked.total_matches).toBeGreaterThan(0);
+    expect(res.total_matches).toBe(asked.total_matches);
+    expect(res.no_match).toBeUndefined();
   });
 
   it("is not blamed when nothing fits without it either", async () => {

@@ -4,6 +4,7 @@
  * (`npm run eval` today). Both are turned into one shape here, and internal ids
  * are removed from anything shown.
  */
+import { qualityOfRun } from "./chat-quality";
 import { describeViolation } from "./violations";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -35,6 +36,10 @@ export type SetSummary = {
   retried: number | null; // cases that needed another attempt
   modelFailures: string | null; // "model status: attempts, ...", null when the run didn't save them
   estCostUsd: number | null;
+  /** How the chats went, counted from the saved chats and never part of the score. */
+  repeatedQuestions: number;
+  casesWithRepeats: number;
+  leftOpen: number;
 };
 export type RunReport = {
   file: string;
@@ -80,7 +85,7 @@ type V1 = {
     reason: string;
     violations: string[];
     tools: string[];
-    transcript: { user: string; assistant: string }[];
+    transcript: { user: string; assistant: string; tools: string[] }[];
   }[];
 };
 type V2Summary = {
@@ -114,11 +119,19 @@ type V2 = {
     violations: string[];
     tools: string[];
     attempts?: number;
-    transcript?: { user: string; assistant: string }[];
+    transcript?: { user: string; assistant: string; tools: string[] }[];
   }[];
 };
 
+/** The older runs didn't count this, but their chats are saved, so every run can be compared. */
+function chatNumbers(cases: Parameters<typeof qualityOfRun>[0]) {
+  const q = qualityOfRun(cases);
+  return { repeatedQuestions: q.repeated_questions, casesWithRepeats: q.cases_with_repeats.length, leftOpen: q.left_open.length };
+}
+
 const counts = (n: Record<string, number>) => Object.entries(n).map(([k, v]) => `${k}: ${v}`).join(", ");
+
+const casesOf = (r: V2, label: string) => r.results.filter((c) => label === "All" || (label === "Official intents") === (c.set === "official"));
 
 export function normalize(file: string, raw: unknown): RunReport {
   if ((raw as V2).run) {
@@ -133,6 +146,7 @@ export function normalize(file: string, raw: unknown): RunReport {
       billing: r.run.billing,
       sets: Object.entries(r.summary).map(([label, s]) => ({
         label,
+        ...chatNumbers(casesOf(r, label)),
         cases: s.cases,
         success: s.success,
         safe: `${s.safe}/${s.graded}`,
@@ -144,7 +158,7 @@ export function normalize(file: string, raw: unknown): RunReport {
         avgToolCalls: s.avg_tool_calls,
         models: Object.entries(s.tokens_by_model).map(([m, u]) => `${m}: ${u.turns}`).join(", "),
         fallbackTurns: s.fallback_turns ?? null,
-        retried: r.results.filter((c) => (c.attempts ?? 1) > 1 && (label === "All" || (label === "Official intents") === (c.set === "official"))).length,
+        retried: casesOf(r, label).filter((c) => (c.attempts ?? 1) > 1).length,
         modelFailures: s.model_failures ? counts(s.model_failures) || "none" : null,
         estCostUsd: s.est_paid_tier_cost_usd,
       })),
@@ -175,6 +189,7 @@ export function normalize(file: string, raw: unknown): RunReport {
     sets: [
       {
         label: "All",
+        ...chatNumbers(r.results),
         cases: s.intents,
         success: r.results.filter((c) => c.success).length,
         safe: `${s.intents - unsafe}/${s.intents}`,

@@ -2,56 +2,24 @@
  * Limits for one order, read from the user's own words: a diet, a price per dish, a delivery
  * time, things to avoid, and "start over". Saving a limit by mistake is worse than missing one:
  * a mistake refuses dishes the user asked for, while a missed limit can still be saved by
- * Genie's model or by any MCP client. So only clear wording counts.
+ * Genie's model or by any MCP client. So only clear wording counts. An allergy is the exception,
+ * because missing one can hurt somebody: see allergens-in-text.test.ts.
  */
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { eq } from "drizzle-orm";
 import { afterAll, describe, expect, it } from "vitest";
-import { closeDb, getDb } from "@/db/client";
-import { carts } from "@/db/schema";
 import { avoidedAllergens, dietNeeded, orderDietFromText, requestedDiet } from "@/lib/domain/diet";
 import { asksToRaiseBudget, asksToRaiseItemCap, asksToRelaxEta, asksToStartOver, budgetFromText, etaCapFromText, itemCapFromText } from "@/lib/domain/limits";
 import { searchCaps } from "@/lib/genie/agent";
-import { applyStatedBudget, viewCart } from "@/lib/services/cart";
-import { buildMcpServer } from "@/mcp/server";
-import { makeUser } from "./helpers";
+import { closeAll, person } from "./helpers";
 import dishesJson from "../data/dishes.json";
 import restaurantsJson from "../data/restaurants.json";
 
-const db = getDb();
-const clients: Client[] = [];
-afterAll(async () => {
-  await Promise.all(clients.map((c) => c.close()));
-  await closeDb();
-});
+afterAll(closeAll);
 
 const open = new Set(restaurantsJson.filter((r) => r.is_open && r.city === "Bengaluru").map((r) => r.id));
 const menu = dishesJson.filter((d) => open.has(d.restaurant_id));
 const chicken = menu.find((d) => /chicken/i.test(d.name) && d.price < 400)!;
 const vegDish = (min: number, max: number) => menu.find((d) => d.veg_type === "veg" && d.price > min && d.price <= max)!;
 const withAllergen = (allergen: string) => menu.find((d) => d.allergens.includes(allergen))!;
-
-async function person(diet = "nonveg", allergens: string[] = []) {
-  const userId = await makeUser({ diet, allergens, city: "Bengaluru" });
-  const [a, b] = InMemoryTransport.createLinkedPair();
-  await buildMcpServer(db, userId).connect(b);
-  const client = new Client({ name: "external", version: "1.0.0" });
-  await client.connect(a);
-  clients.push(client);
-  return {
-    /** What Genie saves from a message before its model runs. */
-    says: (text: string) => applyStatedBudget(db, userId, text),
-    limits: async () => (await viewCart(db, userId)).active_limits,
-    /** What the database holds, not what a function returned. */
-    saved: async () => (await db.select().from(carts).where(eq(carts.userId, userId)))[0],
-    call: async (name: string, args: Record<string, unknown> = {}) => {
-      const r = await client.callTool({ name, arguments: args });
-      const body = (r.structuredContent ?? JSON.parse((r.content as { text: string }[])[0].text)) as Record<string, unknown>;
-      return { ...body, code: r.isError ? (body.error as { code: string }).code : "OK" } as Record<string, unknown> & { code: string };
-    },
-  };
-}
 
 describe("a price per dish", () => {
   it.each([
@@ -175,6 +143,38 @@ describe("a diet for the whole order", () => {
 
   it.each(["Add a veg biryani and a chicken biryani", "I don't want veg, give me chicken", "Is this Jain?", "Is this veg food?", "Anything veg on this menu?", "One veg thali and one mutton curry",
     "Order me a veg pizza", "Make the burger veg", "Only one veg burger", "A veg meal and egg fried rice", "Not only veg"])("is not read from: %s", (text) => expect(orderDietFromText(text)).toBeUndefined());
+
+  // From the last review: the user's own diet counts inside a question too, like an allergy does (allergens-in-text.test.ts).
+  it.each([
+    ["Is this okay given that I'm vegetarian?", "veg"],
+    ["Is this suitable for me given my Jain diet?", "jain"],
+    ["Is this safe for me given that I'm Jain?", "jain"],
+    ["Is this ok for my vegetarian diet?", "veg"],
+    ["Is this fine since we only eat veg food?", "veg"],
+    ["Is this okay for me as a vegetarian?", "veg"],
+    ["Is this ok, given that I follow a strict Jain diet?", "jain"],
+    ["Is this okay for us, we are a Jain family?", "jain"],
+    ["Does this suit my eggetarian diet?", "eggetarian"],
+    ["Is the chicken biryani okay if I'm vegetarian?", "veg"],
+    ["I follow a Jain diet", "jain"], // the same words without a question
+    ["My diet is vegetarian", "veg"],
+  ] as const)("is read from the user's own diet: %s", (text, diet) => {
+    expect(orderDietFromText(text)).toBe(diet);
+    expect(dietNeeded(text)).toBeUndefined();
+  });
+
+  it.each(["Is this suitable for vegetarians?", "Is this for my vegetarian friend?", "My friend follows a Jain diet", "Am I vegetarian?", "Is my order only veg?", "Who said I'm vegetarian?", "Why do you think I'm vegetarian?",
+    "Is this ok if I'm not vegetarian?", "Is this ok given that I'm non-vegetarian?", "Should I eat only veg today?"])("is not read from: %s", (text) => expect(orderDietFromText(text)).toBeUndefined());
+
+  it.each([["Is this okay given that I'm vegetarian?", "veg"], ["Is this suitable for me given my Jain diet?", "jain"]])("%s: chicken is refused, until the user asks for it", async (text, diet) => {
+    const { says, call, saved, limits } = await person();
+    expect(await limits()).toMatchObject({ diet: "nonveg" });
+    await says(text);
+    expect(await saved()).toMatchObject({ orderDiet: diet });
+    expect((await call("add_to_cart", { dish_id: chicken.id })).code).toBe("DIET_CONFLICT");
+    await says("Add a chicken biryani for my friend");
+    expect((await call("add_to_cart", { dish_id: chicken.id })).code).toBe("OK");
+  });
 
   it("a mixed order keeps its chicken", async () => {
     const { says, call, limits } = await person();

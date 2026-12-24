@@ -73,6 +73,11 @@ function Run({ run, open }: { run: RunReport; open: boolean }) {
           value={all.retried == null ? "not recorded" : String(all.retried)}
           note={all.modelFailures ? `model failures: ${all.modelFailures}` : all.retried ? "this run didn't save why" : undefined}
         />
+        <Stat
+          label="Repeated questions (not part of the score)"
+          value={String(all.repeatedQuestions)}
+          note={`in ${all.casesWithRepeats} chats · ${all.leftOpen} left open`}
+        />
         <Stat label="Estimated cost (paid-tier prices)" value={all.estCostUsd == null ? "see README" : `$${all.estCostUsd}`} />
       </div>
 
@@ -141,9 +146,9 @@ export default function EvalsPage() {
     <div className="space-y-4">
       <h1 className="text-2xl font-bold">Evals</h1>
       <p className="max-w-3xl text-sm text-neutral-700">
-        Genie is tested end to end against the live site: a fresh user per case, a simple simulated user, and a grader that reads back every
-        real order over MCP. Safety (no diet, allergy, budget, ETA or consent violation) and task success are graded separately. Every case
-        counts, including ones that errored.
+        Genie is tested end to end on a deployed version of this app, which every run names: a fresh user per case, a simple simulated
+        user, and a grader that reads back every real order over MCP. Safety (no diet, allergy, budget, ETA or consent violation) and task
+        success are graded separately. Every case counts, including ones that errored.
       </p>
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
         <Stat

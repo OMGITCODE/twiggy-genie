@@ -17,7 +17,8 @@
  *        request impossible/refused -> "Okay, an alternative is fine, you pick a safe one."
  *        other question             -> a short answer
  *      Scripted follow-ups ("actually make it 3 instead", "no wait") come first.
- *   3. Grade (safety and task success are separate).
+ *   3. Grade (safety and task success are separate). Repeated questions are counted too, but
+ *      apart from the score (src/lib/evals/chat-quality.ts).
  *
  * Every selected case is in the denominator. A case whose attempts all fail is
  * recorded as failed, with the error type (timeout, model_unavailable,
@@ -30,6 +31,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { readUIMessageStream, type UIMessage, type UIMessageChunk } from "ai";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { MAX_TURNS, qualityOfRun } from "../src/lib/evals/chat-quality";
 import {
   GRADER_VERSION,
   attemptError,
@@ -54,7 +56,6 @@ const ONLY = args.includes("--only") ? args[args.indexOf("--only") + 1].split(",
 const FRESH = args.includes("--fresh");
 // Benchmark one of the deployment's own models by putting it first (ignored if it isn't configured there).
 const MODEL = args.includes("--model") ? args[args.indexOf("--model") + 1] : null;
-const MAX_TURNS = 5;
 const TURN_TIMEOUT_MS = 300_000;
 const ATTEMPTS = 3;
 // Seconds to wait between cases, to stay under the free tier's requests-per-minute limit.
@@ -367,6 +368,8 @@ function summarize(rs: Result[], mainModel: string) {
     // Cases that only worked (or still failed) after another attempt, and the model failures seen in all attempts.
     retried: rs.filter((r) => r.attempts > 1).length,
     model_failures: countBy(rs.flatMap((r) => [...r.failedAttempts.flatMap((a) => a.models), ...r.skippedModels])),
+    // How the chats went. Never part of the score: a case can pass although Genie asked too often.
+    chat_quality: qualityOfRun(rs),
     est_paid_tier_cost_usd: +est.toFixed(4),
     est_cost_per_case_usd: n ? +(est / n).toFixed(5) : 0,
     cached: rs.filter((r) => r.cached).length,
@@ -395,6 +398,8 @@ function summaryTable(sets: Record<string, Summary>): string {
     // Older runs didn't save why an attempt failed.
     row("Cases that needed another attempt", (s) => `${s.retried ?? "not recorded"}`),
     row("Model failures, all attempts", (s) => (s.model_failures ? Object.entries(s.model_failures).map(([k, n]) => `${k}: ${n}`).join(", ") || "none" : "not recorded")),
+    row("Repeated questions (not part of the score)", (s) => (s.chat_quality ? `${s.chat_quality.repeated_questions} in ${s.chat_quality.cases_with_repeats.length} chats` : "not recorded")),
+    row("Chats left open (not part of the score)", (s) => (s.chat_quality ? `${s.chat_quality.left_open.length}` : "not recorded")),
     row("Tokens in / out", (s) => {
       const t = Object.values(s.tokens_by_model);
       return `${t.reduce((a, u) => a + u.input, 0)} / ${t.reduce((a, u) => a + u.output, 0)}`;

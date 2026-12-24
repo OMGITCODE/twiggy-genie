@@ -5,42 +5,18 @@
  */
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeDb, getDb } from "@/db/client";
-import { issueToken } from "@/lib/auth/tokens";
 import { FINISH_REPLY } from "@/lib/genie/consent";
 import { clearModelHealth } from "@/lib/genie/model-health";
 import { addToCart, setCartLimits, viewCart } from "@/lib/services/cart";
 import { previewOrder } from "@/lib/services/checkout";
 import { listOrders } from "@/lib/services/orders";
+import { calls, chat, finish, gemini, overloaded, says } from "./fake-gemini";
 import { makeUser } from "./helpers";
 import restaurantsJson from "../data/restaurants.json";
 import dishesJson from "../data/dishes.json";
 
-type Part = { type: string; [k: string]: unknown };
-/** The scripted replies, one per model call: stream parts, or an HTTP error status. `withoutTools`: the reply when tools are switched off. */
-const gemini = vi.hoisted(() => ({ replies: [] as (Part[] | number)[], withoutTools: null as Part[] | null, asked: [] as string[], prompt: [] as unknown[] }));
-vi.mock("@ai-sdk/google", async () => {
-  const { MockLanguageModelV4, convertArrayToReadableStream } = await import("ai/test");
-  const google = (id: string) =>
-    new MockLanguageModelV4({
-      modelId: id,
-      doStream: async ({ prompt, toolChoice }) => {
-        gemini.asked.push(id);
-        gemini.prompt = prompt;
-        const reply = (toolChoice?.type === "none" && gemini.withoutTools) || (gemini.replies.shift() ?? 503);
-        if (typeof reply === "number") throw Object.assign(new Error("The model is overloaded"), { statusCode: reply });
-        return { stream: convertArrayToReadableStream([{ type: "stream-start", warnings: [] }, ...reply] as never) };
-      },
-    });
-  return { google };
-});
-const { POST } = await import("@/app/api/chat/route");
+vi.mock("@ai-sdk/google", () => import("./fake-gemini"));
 const { MAX_STEPS, modelOrder } = await import("@/lib/genie/agent");
-
-const usage = { inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 5, text: 5, reasoning: 0 } };
-const finish = (unified: string): Part => ({ type: "finish", finishReason: { unified, raw: undefined }, usage });
-const says = (text: string): Part[] => [{ type: "text-start", id: "t" }, { type: "text-delta", id: "t", delta: text }, { type: "text-end", id: "t" }, finish("stop")];
-const calls = (toolName: string, input: unknown): Part[] => [{ type: "tool-call", toolCallId: `call_${toolName}`, toolName, input: JSON.stringify(input) }, finish("tool-calls")];
-const overloaded: Part = { type: "error", error: { message: "The model is overloaded", statusCode: 503 } };
 
 const db = getDb();
 afterAll(() => closeDb());
@@ -49,7 +25,6 @@ beforeEach(() => {
   gemini.replies = [];
   gemini.withoutTools = null;
   gemini.asked = [];
-  process.env.GOOGLE_GENERATIVE_AI_API_KEY = "test-key"; // never used: the model is a fake
   vi.spyOn(console, "error").mockImplementation(() => {});
   vi.spyOn(console, "warn").mockImplementation(() => {});
 });
@@ -57,21 +32,6 @@ beforeEach(() => {
 const open = new Set(restaurantsJson.filter((r) => r.is_open && r.city === "Bengaluru").map((r) => r.id));
 const dish = dishesJson.find((d) => open.has(d.restaurant_id) && d.veg_type === "veg" && d.allergens.length === 0 && d.price < 400)!;
 
-/** Sends one message and returns the text, the error and the metadata that reach the browser. */
-async function chat(userId: string, text: string, before: object[] = []) {
-  const token = await issueToken(db, userId, "mcp", 60_000);
-  const res = await POST(new Request("http://test/api/chat", {
-    method: "POST",
-    headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
-    body: JSON.stringify({ messages: [...before, { id: "last", role: "user", parts: [{ type: "text", text }] }] }),
-  }));
-  const chunks = (await res.text()).split("\n").filter((l) => l.startsWith("data: {")).map((l) => JSON.parse(l.slice(6)) as { type: string; delta?: string; errorText?: string; messageMetadata?: object });
-  return {
-    text: chunks.filter((c) => c.type === "text-delta").map((c) => c.delta).join(""),
-    error: chunks.find((c) => c.type === "error")?.errorText,
-    meta: Object.assign({}, ...chunks.map((c) => c.messageMetadata ?? {})) as { model?: string; skippedModels?: string[] },
-  };
-}
 const [first, second] = modelOrder();
 
 describe("when a model fails during a chat turn", () => {

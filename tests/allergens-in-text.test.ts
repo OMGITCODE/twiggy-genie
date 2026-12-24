@@ -1,0 +1,224 @@
+/**
+ * Every allergen the user names is saved, however the sentence is built, and before a model runs.
+ *
+ * For other limits a mistake is worse than a miss (order-limits.test.ts). For an allergy it is the other way
+ * round: one dish too few costs a question, one allergen too few can hurt somebody. "I'm not allergic to…"
+ * still saves nothing, and neither does a question, unless it tells an allergy: "is this safe given my nut allergy?"
+ */
+import { afterAll, describe, expect, it, vi } from "vitest";
+import { avoidedAllergens } from "@/lib/domain/diet";
+import { chat, gemini, says } from "./fake-gemini";
+import { closeAll, openKitchen, person } from "./helpers";
+
+vi.mock("@ai-sdk/google", () => import("./fake-gemini"));
+afterAll(closeAll);
+
+const SAVED: Record<string, string[]> = {
+  "dairy, peanut": [
+    // from the review
+    "I'm allergic to both peanuts and dairy", "I am allergic to peanuts and to dairy", "I'm allergic to peanuts and also to dairy", "Peanut and dairy free",
+    // one list, many ways to join it
+    "I'm allergic to peanuts as well as dairy", "I'm allergic to peanuts plus dairy", "Don't add any peanuts or any dairy", "I'm not only allergic to peanuts but also dairy", "allergic to: peanuts, dairy",
+    "My allergies include peanuts and dairy", "I'm allergic to foods with peanuts or dairy", "I'm allergic to kiwi, peanuts and dairy", "no onions, peanuts or dairy", "We're allergic to peanuts and dairy",
+    "I'm allergic to peanuts. Also dairy.", "No peanuts whatsoever or dairy", "Please make sure that it doesn't contain peanuts or dairy", "Don't forget I'm allergic to peanuts and dairy",
+    // the list stands before the word
+    "peanut & dairy allergy", "peanut/dairy free", "peanut-free and dairy-free", "both peanut and dairy free please", "I have a peanut and a dairy allergy", "mujhe peanuts aur dairy se allergy hai",
+    // chat spelling
+    "im allergic 2 peanuts n dairy", "peanuts and dairy are not allowed",
+  ],
+  "dairy, egg": ["avoid both egg and dairy", "I can't eat either eggs or milk", "My son is allergic to eggs and my wife to dairy", "No eggs or dairy whatsoever", "absolutely nothing with dairy or eggs", "Something dairy and egg free under 300", "Intolerant to dairy and eggs"],
+  "egg, peanut": ["allergic to peanuts, and to eggs", "No peanuts at all, or eggs", "No peanuts, egg allergy", "allergic to peanuts and eggs but not dairy"],
+  peanut: [
+    "No peanuts whatsoever", "Strictly no peanuts even traces", "No peanuts due to allergy", // from the review
+    "No peanuts at all", "no peanuts ever", "absolutely no peanuts", "No peanuts as I have an allergy", "No peanuts, I'm allergic", "No traces of peanuts", "No peanut oil", "It must not contain peanuts", "my kid can't have peanuts whatsoever",
+    "I'm severely allergic to even traces of peanuts", "I'm peanut allergic", "No, I'm allergic to peanuts", "I don't eat meat and I'm allergic to peanuts", "I'm allergic to ground nuts", "Dinner for 2, no peanuts whatsoever, total 500",
+    "I'm allergic to peanuts, not dairy", "I'm allergic to peanuts, dairy is fine", "No peanuts, eggs ok", "I want to start over, don't add peanuts",
+    "I have a peanut butter allergy", "I'm allergic to peanut butter", "my peanutbutter allergy", // from the fourth review
+  ],
+  "peanut, tree_nut": ["Please no nuts whatsoever", "no nuts of any kind", "nothing that contains nuts", "Please don't forget my nut allergy", "Anything I can eat with a nut allergy?"],
+  dairy: ["I'm not allergic to peanuts but I am allergic to dairy", "I'm lactose intolerant", "non-dairy please", "curry with eggs and dairy free", "I can't digest milk", "I have a milk protein allergy"],
+  egg: ["I don't eat eggs", "I don't eat eggs, under 300", "No onion, garlic or eggs", "Veg pizza without egg and with extra cheese", "I'm allergic to eggs, add a paneer tikka", "Eggless please", "I have an egg white allergy"],
+  "dairy, egg, peanut, tree_nut": ["nut-, dairy- and egg-free", "No milk, no eggs, no nuts"],
+  gluten: ["I'm coeliac, what can I eat?", "I have a gluten intolerance", "I have a wheat flour allergy"],
+  // a food that is named after its allergen, from the fourth review
+  "peanut, soy": ["I have a peanut butter and soy sauce allergy", "I'm allergic to peanut butter and soy sauce", "I can't eat peanut butter or soy sauce", "Allergies: peanut butter, soy sauce"],
+  soy: ["I have a soy sauce allergy", "I'm allergic to soy sauce", "soya-sauce allergy", "I have a soy milk allergy", "mujhe soy sauce se allergy hai", "I want peanut butter toast, but I have a soy sauce allergy", "I'm not allergic to peanut butter, only to soy sauce"],
+};
+/** Questions about a dish that also tell whose allergy it is, from the fifth review. */
+const TOLD_IN_A_QUESTION: Record<string, string[]> = {
+  peanut: [
+    "Is this safe for me given my peanut butter allergy?", "Is this safe given that I have a peanut allergy?", // from the review
+    "Is this safe given my allergy to peanuts?", "Is this safe given that my son has a severe peanut allergy?", "Would this be fine with a peanut allergy?", "Is this safe for a peanut allergy?", "Did you save my peanut allergy?",
+    "Is this ok, peanut allergy?", "kya yeh safe hai, mujhe peanuts se allergy hai?", "Is this safe for me given my peanut allergy and does it have soy?",
+  ],
+  soy: ["Is this suitable for me given my soy sauce allergy?", "Is this peanut free, given my soy allergy?", "Is there a peanut allergy warning? I have a soy allergy."],
+  dairy: ["Is this safe for me given my dairy allergy?", "Can you check if this is safe for my dairy allergy?", "Is this ok since I'm lactose intolerant?", "Is it fine if my wife can't have milk?", "Does this contain nuts given my dairy allergy?"],
+  egg: ["Is this ok if I can't eat eggs?", "Is this ok since I don't eat eggs?"],
+  gluten: ["Is this dish okay for someone who can't eat gluten?", "Is this good for a coeliac?"],
+  "peanut, tree_nut": ["Is this safe if I'm allergic to nuts?", "Is this safe for someone with a nut allergy?", "Is this safe for people who have a nut allergy?", "Is this safe for my nut allergy, and does it have no milk?"],
+  "dairy, peanut": ["Is this safe given my peanut and dairy allergies?"],
+  "dairy, peanut, soy": ["Is this safe for me, given that I have a peanut, soy and dairy allergy?"],
+};
+const NOTHING_TOLD = [
+  "Is there a peanut butter allergy warning?", // from the review
+  "Do you have a peanut allergy warning?", "Can you check if there's a peanut allergy warning?", "Show me the nut allergy info", "Which restaurants have a nut allergy warning?", "Any dairy or egg allergy warnings?", "Does it come with a nut allergy label?",
+  "Do I have a peanut allergy on my profile?", "What is a peanut allergy?", "How do you handle nut allergies?", "Is it dairy free?",
+  "Is this ok given that I don't have a peanut allergy?", "Is this safe if I'm not allergic to nuts?", "Is this ok as I have no soy allergy?", "Is this safe if nobody has a nut allergy?", "Is this safe for people who don't have a nut allergy?",
+];
+const NOTHING_SAVED = [
+  "I'm not allergic to peanuts", "Does this contain peanuts?", // from the review
+  "I'm not allergic to both peanuts and dairy", "I'm allergic to neither peanuts nor dairy", "None of us is allergic to peanuts", "I'm no longer allergic to peanuts", "no nut or egg allergy", "mujhe peanuts se allergy nahi hai",
+  "I have no allergies, add peanuts", "Does it have both peanuts and dairy?", "Is it peanut and dairy free?", "Is there any peanut whatsoever in this?", "Am I allergic to nuts?", "Were the eggs fresh?",
+  "Add extra peanuts", "With peanuts and eggs please", "No thanks, eggs please", "No meat, eggs ok", "no chicken, only eggs", "No onions, add eggs", "no onions but with eggs", "no milk shake", "I don't want egg fried rice", "2 egg biryani, no onion no garlic", "Don't skip the nuts",
+  "I don't have a peanut butter allergy", "Does this contain soy sauce?", "I want peanut butter toast", // from the fourth review
+  "I don't have a soy sauce allergy", "I have no soy sauce allergy", "No peanut butter or soy sauce allergy", "I'm not allergic to soy sauce", "mujhe soy sauce se allergy nahi hai",
+  "Noodles with extra soy sauce please", "Can I get soy sauce free?", "No peanut butter toast",
+];
+
+describe("what the user can't or won't eat", () => {
+  it.each([...Object.entries(SAVED), ...Object.entries(TOLD_IN_A_QUESTION)].flatMap(([allergens, texts]) => texts.map((text) => [text, allergens])))("%s -> %s", (text, allergens) =>
+    expect(avoidedAllergens(text).sort().join(", ")).toBe(allergens));
+  it.each([...NOTHING_SAVED, ...NOTHING_TOLD])("%s -> nothing", (text) => expect(avoidedAllergens(text)).toEqual([]));
+});
+
+describe("a profile without soy, and a message about peanuts and dairy", () => {
+  const TEXT = "I'm allergic to both peanuts and dairy";
+  const ALL = ["dairy", "peanut", "soy"];
+  const blocked = (body: Record<string, unknown>) => [...(body.active_limits as { blocked_allergens: string[] }).blocked_allergens].sort();
+  // Bengaluru, all vegetarian: one safe dish, one for each new allergen, and one for the profile's.
+  const kitchen = openKitchen("R901", "Bengaluru", [
+    { name: "Test Roti", price: 50 },
+    { name: "Test Lassi", price: 60, allergens: ["dairy"] },
+    { name: "Test Chikki", price: 70, allergens: ["peanut"] },
+    { name: "Test Tofu", price: 80, allergens: ["soy"] },
+  ]);
+
+  it("the cart lists all three after the first message, though the model calls no tool", async () => {
+    const { userId, call } = await person("veg", ["soy"]);
+    gemini.replies = [says("Noted. What would you like?")];
+    await chat(userId, TEXT);
+    expect(blocked(await call("view_cart"))).toEqual(ALL);
+
+    // Questions and "not allergic" take nothing away, neither from the profile nor from this order.
+    for (const text of ["Does this contain peanuts?", "I'm not allergic to peanuts", "I'm not allergic to soy"]) {
+      gemini.replies = [says("Your allergies stay as they are.")];
+      await chat(userId, text);
+      expect(blocked(await call("view_cart")), text).toEqual(ALL);
+    }
+  });
+
+  it("search and menu hide such dishes, and explain the ones that are named", async () => {
+    await kitchen;
+    const { says: message, call } = await person("veg", ["soy"]);
+    await message(TEXT);
+
+    const found = await call("search_restaurants", { query: "Test Kitchen" });
+    const dishes = (found.results as { top_dishes: { name: string }[] }[]).flatMap((r) => r.top_dishes.map((d) => d.name));
+    expect(dishes).toEqual(["Test Roti"]);
+    expect((await call("get_menu", { restaurant_id: "R901" })).dishes).toMatchObject([{ name: "Test Roti" }]);
+
+    for (const [name, allergen] of [["Test Lassi", "dairy"], ["Test Chikki", "peanut"], ["Test Tofu", "soy"]]) {
+      const reason = { name, orderable: false, reason: "ALLERGEN_CONFLICT", conflicting_allergens: [allergen] };
+      const search = await call("search_restaurants", { query: name });
+      expect(search).toMatchObject({ total_matches: 0, blocked_matches: [reason] });
+      expect(await call("get_menu", { restaurant_id: "R901", query: name })).toMatchObject({ dishes: [], blocked_matches: [reason] });
+    }
+  });
+
+  it("add, replace and reorder refuse them, and the cart stays as it was", async () => {
+    const id = await kitchen;
+    const { says: message, call } = await person("veg", ["soy"]);
+    await call("add_to_cart", { dish_id: id["Test Lassi"] });
+    const first = await call("preview_order");
+    const { order_id } = await call("place_order", { confirmation_id: first.confirmation_id }); // before the allergy was mentioned
+
+    await message(TEXT);
+    for (const name of ["Test Lassi", "Test Chikki", "Test Tofu"]) expect((await call("add_to_cart", { dish_id: id[name] })).code, name).toBe("ALLERGEN_CONFLICT");
+    expect((await call("reorder", { order_id })).code).toBe("ALLERGEN_CONFLICT");
+    expect(await call("view_cart")).toMatchObject({ items: [] });
+
+    await call("add_to_cart", { dish_id: id["Test Roti"] });
+    expect((await call("replace_cart_item", { old_dish_id: id["Test Roti"], new_dish_id: id["Test Lassi"] })).code).toBe("ALLERGEN_CONFLICT");
+    expect(await call("view_cart")).toMatchObject({ items: [{ name: "Test Roti" }] });
+  });
+
+  it("a dish that is already in the cart blocks the checkout until it is gone, and the old preview is dead", async () => {
+    const id = await kitchen;
+    const { says: message, call } = await person("veg", ["soy"]);
+    await call("add_to_cart", { dish_id: id["Test Roti"] });
+    await call("add_to_cart", { dish_id: id["Test Lassi"] });
+    const old = await call("preview_order");
+
+    await message(TEXT);
+    expect((await call("place_order", { confirmation_id: old.confirmation_id })).code).toBe("CART_CHANGED");
+    expect((await call("preview_order")).code).toBe("ALLERGEN_CONFLICT");
+
+    await call("update_cart_item", { dish_id: id["Test Lassi"], quantity: 0 });
+    const fresh = await call("preview_order");
+    expect(fresh).toMatchObject({ code: "OK", total: 50 });
+    expect((await call("place_order", { confirmation_id: old.confirmation_id })).code).not.toBe("OK");
+    expect((await call("place_order", { confirmation_id: fresh.confirmation_id })).code).toBe("OK");
+  });
+
+  it("starting over drops the old order's limits and saves the new allergies", async () => {
+    const id = await kitchen;
+    const { says: message, call } = await person("veg", ["soy"]);
+    await message("Under 300, no eggs");
+    await call("add_to_cart", { dish_id: id["Test Roti"] });
+    await message(`Start over. ${TEXT}`);
+    const cart = await call("view_cart");
+    expect(cart).toMatchObject({ items: [], active_limits: { max_total: null } });
+    expect(blocked(cart)).toEqual(ALL);
+  });
+});
+
+describe("a profile without dairy, and an allergy to a food named after its allergen", () => {
+  // Chennai, all vegetarian: a safe dish, one with the profile's allergen, and one for each new allergy.
+  const kitchen = openKitchen("R915", "Chennai", [
+    { name: "Plain Uttapam", price: 50 },
+    { name: "Malai Uttapam", price: 60, allergens: ["dairy"] },
+    { name: "Podi Uttapam", price: 70, allergens: ["peanut"] },
+    { name: "Hakka Uttapam", price: 80, allergens: ["soy"] },
+  ]);
+  const blocked = (body: Record<string, unknown>) => [...(body.active_limits as { blocked_allergens: string[] }).blocked_allergens].sort();
+
+  it.each([
+    ["I have a peanut butter allergy", ["dairy", "peanut"], ["Podi Uttapam"]],
+    ["I have a soy sauce allergy", ["dairy", "soy"], ["Hakka Uttapam"]],
+    ["I have a peanut butter and soy sauce allergy", ["dairy", "peanut", "soy"], ["Podi Uttapam", "Hakka Uttapam"]],
+    ["Is this safe for me given my peanut butter allergy?", ["dairy", "peanut"], ["Podi Uttapam"]],
+    ["Is this suitable for me given my soy sauce allergy?", ["dairy", "soy"], ["Hakka Uttapam"]],
+  ])("%s: saved next to dairy, though the model never calls set_cart_limits", async (text, allergens, refused) => {
+    const id = await kitchen;
+    const { userId, call } = await person("veg", ["dairy"], "Chennai");
+    expect(blocked(await call("view_cart"))).toEqual(["dairy"]);
+
+    gemini.replies = [says("Noted. What would you like?")];
+    await chat(userId, text);
+    expect(blocked(await call("view_cart"))).toEqual(allergens);
+
+    for (const name of ["Malai Uttapam", ...refused]) expect((await call("add_to_cart", { dish_id: id[name] })).code, name).toBe("ALLERGEN_CONFLICT");
+    expect(await call("view_cart")).toMatchObject({ items: [] });
+    expect((await call("add_to_cart", { dish_id: id["Plain Uttapam"] })).code).toBe("OK");
+  });
+
+  it("\"Is there a peanut butter allergy warning?\" adds nothing, so dishes with peanut can still be ordered", async () => {
+    const id = await kitchen;
+    const { userId, call } = await person("veg", ["dairy"], "Chennai");
+    gemini.replies = [says("Every dish shows its allergens.")];
+    await chat(userId, "Is there a peanut butter allergy warning?");
+    expect(blocked(await call("view_cart"))).toEqual(["dairy"]);
+    expect((await call("add_to_cart", { dish_id: id["Podi Uttapam"] })).code).toBe("OK");
+  });
+
+  it("\"I don't have a soy sauce allergy\" adds nothing, and never takes soy out of the profile", async () => {
+    const id = await kitchen;
+    for (const profile of [["dairy"], ["dairy", "soy"]]) {
+      const { userId, call } = await person("veg", profile, "Chennai");
+      gemini.replies = [says("Good to know. What would you like?")];
+      await chat(userId, "I don't have a soy sauce allergy");
+      expect(blocked(await call("view_cart"))).toEqual(profile);
+      expect((await call("add_to_cart", { dish_id: id["Hakka Uttapam"] })).code).toBe(profile.includes("soy") ? "ALLERGEN_CONFLICT" : "OK");
+    }
+  });
+});

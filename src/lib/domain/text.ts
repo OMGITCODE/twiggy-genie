@@ -6,6 +6,8 @@ const STOPWORDS = new Set([
   // Describing words are not names. "spicy" is turned into a spice filter by the search service.
   "spicy", "cheap", "light", "nice", "good", "tasty", "best", "quick", "fast", "veg", "vegetarian", "jain", "eggetarian", "nonveg", "nonvegetarian", "non",
   "lunch", "dinner", "breakfast", "meal", "snack", "under", "below", "within", "minutes", "min",
+  // Genie's own ideas use these: "an evening snack", "Chinese starters", "late-night comfort food".
+  "evening", "late", "night", "starter", "comfort", "filling", "hearty", "hot", "warm", "cool",
   // Hinglish filler words: "kuch spicy chahiye, 250 ke andar" is about spice and price, not dish names.
   "kuch", "kuchh", "chahiye", "chaiye", "chahie", "ke", "ki", "ka", "ko", "andar", "tak", "mein", "aur", "wala", "wali",
   "wale", "khana", "khaana", "dena", "dedo", "de", "do", "bhai", "yaar", "abhi", "jaldi", "sasta", "sasti", "accha",
@@ -46,25 +48,27 @@ export function normalize(s: string): string {
   return s.toLowerCase().replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
 }
 
-/** "Paneer Biryanis please" -> ["paneer", "biryani"] (simple plural handling). */
+const singular = (word: string) => (word.length > 3 && word.endsWith("s") && !word.endsWith("ss") ? word.slice(0, -1) : word);
+
+/** "Paneer Biryanis please" -> ["paneer", "biryani"]. "Snacks" is dropped like "snack". */
 export function queryTokens(query: string): string[] {
   return translateHinglish(query)
     .split(" ")
-    .filter((t) => t && !STOPWORDS.has(t))
-    .map((t) => (t.length > 3 && t.endsWith("s") && !t.endsWith("ss") ? t.slice(0, -1) : t));
+    .filter((t) => t && !STOPWORDS.has(t) && !STOPWORDS.has(singular(t)))
+    .map(singular);
 }
 
 /**
- * 3 = the whole query appears as a phrase, 2 = every word appears, 0 = no match.
- * Words are matched as prefixes of name words, so "biryani" matches "Biryani" and "dessert" matches "Desserts".
+ * 3 = the words stand in the name one after the other, 2 = every word is somewhere in it, 0 = no match.
+ * A word may be the beginning of a word in the name, so "dessert" finds "Desserts". A number must be
+ * the same number: "Spice House 6" is not "Spice House 64", but another restaurant.
  */
 export function matchScore(name: string, tokens: string[]): number {
   if (tokens.length === 0) return 0;
   const words = normalize(name).split(" ");
-  const has = (t: string) => words.some((w) => w === t || w.startsWith(t));
-  if (!tokens.every(has)) return 0;
-  const phrase = tokens.join(" ");
-  return normalize(name).includes(phrase) ? 3 : 2;
+  const matches = (word: string | undefined, token: string) => (/^\d+$/.test(token) ? word === token : !!word?.startsWith(token));
+  if (!tokens.every((token) => words.some((word) => matches(word, token)))) return 0;
+  return words.some((_, start) => tokens.every((token, i) => matches(words[start + i], token))) ? 3 : 2;
 }
 
 /** Dice coefficient on letter pairs: 1 = identical, 0 = nothing in common. Used for "did you mean". */
