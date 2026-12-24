@@ -408,6 +408,7 @@ npm run eval -- --readme                       # rewrite the "Latest results" ta
 
 A full run uses most of a free key's daily quota, and the live chat uses the same quota. So a test copy can have its own
 key: in Vercel, add the same variable name for the environment "Preview" and that branch, then deploy the branch again.
+Try one case first (`--only 1 --fresh`). "403" means that Google refuses the key, "429" that its limit is used up.
 
 ### What `npm test` covers
 
