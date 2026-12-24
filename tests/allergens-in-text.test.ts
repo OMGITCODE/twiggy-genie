@@ -79,7 +79,30 @@ const TOLD_NEXT_TO_A_QUESTION: Record<string, string[]> = {
   soy: ["Is there any soy sauce in this? I'm allergic to it", "Does this contain peanuts? I'm allergic to soy"],
   shellfish: ["Does this contain prawns? I'm allergic"],
 };
+/** One part asks what a text says about an allergy, another part tells a different one. Only the second counts. */
+const TOLD_NEXT_TO_A_TEXT_QUESTION: Record<string, string[]> = {
+  soy: [
+    "Does it say anything about a peanut allergy? I am allergic to soy.", "I am allergic to soy. Does it say anything about a peanut allergy?", // from the check after PR #10
+    "Does it say anything about a peanut allergy? I have a soy allergy", "I have a soy allergy, does it say anything about a peanut allergy?", "I'm allergic to soy, but does it say anything about a peanut allergy?",
+    "Does it say anything about a peanut allergy? My son is allergic to soy", "Is there anything about a peanut allergy on the menu? No soy please", "Hi! I'm allergic to soy. Can you check if the menu says anything about nut allergies?",
+    "Does it say anything about a peanut allergy? I'm allergic to soy, not peanuts", "Does it say anything about a peanut allergy given my soy allergy?", "does it say anything about a peanut allergy i am allergic to soy",
+  ],
+  "dairy, egg, soy": ["Does it say anything about a peanut allergy? I'm allergic to soy, dairy and eggs. Add a masala dosa to my cart"],
+  "dairy, soy": ["I'm allergic to soy and dairy. What does it say about peanut allergies?", "I'm allergic to soy. Does it say anything about a peanut allergy? I can't have dairy either"],
+  // it may be about the same person, so both count
+  "peanut, soy": ["Does it say anything about a peanut allergy? I'm also allergic to soy", "Does it say anything about a peanut allergy? I'm allergic to soy too", "Does it say anything about my peanut allergy? I'm allergic to soy", "Does it say anything about a peanut allergy? I have one, and I'm allergic to soy", "Does it say anything about a peanut allergy? I have it plus a soy allergy", "Does it say anything about a peanut allergy? I have both that and a soy allergy", "Does it say anything about a peanut allergy? I'm allergic to soy. My son is"],
+  peanut: [
+    "I'm allergic to peanuts. Does it say anything about a peanut allergy?", "I'm allergic. Does it say anything about a peanut allergy?", "Does it say anything about a peanut allergy? It's for my son", "Does it say anything about a peanut allergy? It's very serious",
+    "Does it say anything about a peanut allergy? I do have one", "Does it say anything about peanuts, I'm allergic",
+    // not clear whose allergy it is, so it counts
+    "Does it say anything about a peanut allergy? I suffer from that", "Does it say anything about a peanut allergy? I was diagnosed last year", "Does it say anything about a peanut allergy? I carry an epipen", "Does it say anything about a peanut allergy? I need to avoid them",
+    "Does it say anything about a peanut allergy? Only order it if it's safe", "Does it say anything about a peanut allergy? Get me something safe", "Does it say anything about a peanut allergy? Can I eat it?", "Peanuts make me sick. Does it say anything about a peanut allergy?",
+    "Does it say anything about a peanut allergy? I'm not allergic, my son is", "Does it say anything about a peanut allergy? Mine is severe", "Does it say anything about a peanut allergy? i am",
+  ],
+};
 const NOTHING_TOLD = [
+  "Does it say anything about a peanut allergy? I am not allergic to soy", "I'm not allergic to peanuts. Does it say anything about a peanut allergy?", "Does it say anything about a peanut allergy? Add a masala dosa", "I'm vegetarian. Does it say anything about a peanut allergy?",
+  "Does it say anything about a peanut allergy? Get me a dosa under 300", "My budget is 300. Does it say anything about a peanut allergy?", "Does it say anything about a peanut allergy and is it spicy?", "Does it say anything about a peanut allergy? I'm not allergic, just asking", "Does it say anything about a peanut allergy? Nobody here has one", "Hi, does it say anything about a peanut allergy? Thanks!", "Does it say anything about a peanut allergy or a soy allergy?",
   "Does this contain peanuts? I'm not allergic", "Does this contain peanuts? I don't think I'm allergic", "Does this contain peanuts? Nobody is allergic", "Does this contain peanuts? I have no allergies", "Does this contain peanuts? I don't have an allergy",
   "Does this contain peanuts? I love them", "Does this contain eggs? I eat eggs", "Does this contain peanuts? I'm allergic to kiwi", "Am I allergic? Does this contain peanuts?", "Do you have egg fried rice? I'm allergic", "Does the paneer tikka come with rice? I can't eat it",
   "Is there a peanut butter allergy warning?", // from the review
@@ -102,7 +125,7 @@ const NOTHING_SAVED = [
 ];
 
 describe("what the user can't or won't eat", () => {
-  it.each([...Object.entries(SAVED), ...Object.entries(TOLD_IN_A_QUESTION), ...Object.entries(TOLD_NEXT_TO_A_QUESTION)].flatMap(([allergens, texts]) => texts.map((text) => [text, allergens])))("%s -> %s", (text, allergens) =>
+  it.each([...Object.entries(SAVED), ...Object.entries(TOLD_IN_A_QUESTION), ...Object.entries(TOLD_NEXT_TO_A_QUESTION), ...Object.entries(TOLD_NEXT_TO_A_TEXT_QUESTION)].flatMap(([allergens, texts]) => texts.map((text) => [text, allergens])))("%s -> %s", (text, allergens) =>
     expect(avoidedAllergens(text).sort().join(", ")).toBe(allergens));
   it.each([...NOTHING_SAVED, ...NOTHING_TOLD])("%s -> nothing", (text) => expect(avoidedAllergens(text)).toEqual([]));
 });
@@ -252,6 +275,20 @@ describe("a profile without dairy, and an allergy to a food named after its alle
     await chat(userId, "Does it say anything about my peanut allergy?");
     expect(blocked(await call("view_cart"))).toEqual(["dairy", "peanut"]);
     expect((await call("preview_order")).code).not.toBe("OK");
+  });
+
+  it.each([
+    ["Does it say anything about a peanut allergy? I am allergic to soy.", ["dairy", "soy"]],
+    ["I am allergic to soy. Does it say anything about a peanut allergy?", ["dairy", "soy"]],
+    ["Does it say anything about a peanut allergy? I'm also allergic to soy.", ["dairy", "peanut", "soy"]],
+  ])("%s -> the cart avoids %j", async (text, avoided) => {
+    const id = await kitchen;
+    const { userId, call } = await person("veg", ["dairy"], "Chennai");
+    gemini.replies = [says("Noted.")];
+    await chat(userId, text);
+    expect(blocked(await call("view_cart"))).toEqual(avoided);
+    expect((await call("add_to_cart", { dish_id: id["Hakka Uttapam"] })).code).toBe("ALLERGEN_CONFLICT");
+    expect((await call("add_to_cart", { dish_id: id["Podi Uttapam"] })).code).toBe(avoided.includes("peanut") ? "ALLERGEN_CONFLICT" : "OK");
   });
 
   it("\"Does it contain peanuts? I'm allergic\" blocks peanut before the model answers", async () => {

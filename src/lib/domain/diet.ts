@@ -384,16 +384,48 @@ const ASKS_ABOUT_ALLERGY = new RegExp(
 
 /** What such a text may hold: "anything", "any information on the menu", "a warning". */
 const SAYS_THINGS = String.raw`(?: (?:anything|something|much|more|any|an?|mention|info(?:rmation)?|details?|warnings?|notes?|notices?|(?:on|in) (?:the|its) \w+))*`;
-/**
- * "Does it say anything about a peanut allergy?" asks what a text says, so it tells no allergy either. Only when this question is the
- * whole message, and it isn't about a person: "…about my peanut allergy?" and "…about a peanut allergy? I have one" still tell one.
- */
-const ONLY_ASKS_WHAT_IT_SAYS = new RegExp(
-  String.raw`^\W*${OPENERS}(?:(?:can|could|would) you )?(?:please )?(?:(?:check|see|confirm|tell me|let me know|i (?:want|need|would like) to know) )?` +
-  String.raw`(?:(?:(?:what |if |whether )?(?:does|do|did|has|have)|what|if|whether) (?:it|they|you|(?:the|this|that|your)(?: \w+){1,3}?) (?:say|says|said|mentions?|states?|have|has|got)|(?:(?:if|whether) )?(?:is there|are there|theres?(?: is| are)?))` +
-  String.raw`${SAYS_THINGS} (?:about|of|regarding) (?:(?:an?|any|being|having) )*(?!(?:the|my|our|your|his|her|their)\b)(?:${LIST} (?:allerg(?:y|ies)|intolerances?)|allerg(?:y|ies|ic) to ${LIST})` +
-  String.raw`(?: (?:on|in) (?:the|this|its|your) \w+| anywhere| at all| please)*\W*$`,
+const AN_ALLERGY = String.raw`(?:(?:an?|any|being|having) )*(?!(?:the|my|our|your|his|her|their)\b)(?:${LIST} (?:allerg(?:y|ies)|intolerances?)|allerg(?:y|ies|ic) to ${LIST})`;
+/** "Does it say anything about a peanut allergy?" asks what a text says. One such question, wherever it stands in the message. */
+const ASKS_WHAT_IT_SAYS = new RegExp(
+  String.raw`(?<=^\W{0,3}|[.!?;,:] |\b(?:and|but|so|also|then) )${OPENERS}(?:(?:can|could|would) you )?(?:please )?(?:(?:check|see|confirm|tell me|let me know|i (?:want|need|would like) to know) )?` +
+  String.raw`(?:(?:(?:what |if |whether )?(?:does|do|did|has|have)|what|if|whether) (?:it|they|you|(?:the|this|that|your)(?: \w+){1,3}?) (?:also |even )?(?:say|says|said|mentions?|states?|have|has|got)|(?:(?:if|whether) )?(?:is there|are there|theres?(?: is| are)?))` +
+  String.raw`${SAYS_THINGS} (?:about|of|regarding) ${AN_ALLERGY}(?: (?:and|or) ${AN_ALLERGY})*(?: (?:on|in) (?:the|this|its|your) \w+| anywhere| at all| please)*` +
+  String.raw`(?=\W*$|[.!?;,]| (?:and|or|but|so|because|since|as|given|considering|if|i am|im|ive|i have an?|my)\b)`, "g",
 );
+/** "I'm also allergic to soy", "I have it plus a soy allergy": the allergy that was asked about counts too. */
+const ONE_MORE = /\b(?:also|too|as well|both)\b/;
+const POINTS_BACK = /\b(?:it|that|those|them|these|one|same|mine)\b/;
+/** "I was diagnosed last year", "is it safe for my son?": about a person or their safety, so maybe about the allergy. */
+const ABOUT_SOMEONE = /\b(?:i|im|ive|me|mine|we|us|he|hes|him|she|shes|they|them|my|our|his|her|their|safe\w*|allerg\w*|react\w*)\b/;
+const ORDERS_FOOD = new RegExp(
+  String.raw`^${OPENERS}(?:(?:can|could|will|would) (?:you|i|we) |(?:i want|id like|i would like) to |lets )?(?:please )?(?:(?:add|order|get|give|show|bring|send|find|suggest|recommend|search)\b|(?:i want|id like|i would like|ill have) (?:an?|some|the|\d+) )`,
+);
+/** What such words are part of without telling anything: "get me a dosa", "add it to my cart", "I'm vegetarian". */
+const ONLY_POLITE = /\b(?:give|get|show|bring|send|find) (?:me|us)\b|\b(?:my|our) (?:cart|order)\b|^(?:i want|im|i am|we are)\b/g;
+const STATES_BUDGET = /\b(?:budget|under|below|rupees|rs)\b.*\d/;
+const SMALL_TALK = new RegExp(String.raw`^${OPENERS}(?:thanks?|thank you|(?:im |i am )?(?:only |just )?(?:asking|curious|wondering|checking))? *$`);
+
+/** Is it clear that this part doesn't tell the allergy that was asked about? */
+function tellsSomethingElse(c: Clause, i: number, all: Clause[]): boolean {
+  const { text } = c;
+  if (isDenied(text) && /\b(?:allerg\w*|(?:have|has|got) (?:one|it|that|any))\b/.test(text)) return true; // "I'm not allergic", "nobody has one"
+  if (avoidedAllergens(text).length > 0) return !ONE_MORE.test(text) && (c.kind === "question" || !POINTS_BACK.test(text)); // "I'm allergic to soy"
+  if (i > 0 && c.joint !== ". " && text.split(" ").every(isKnown)) return true; // "…, dairy": it belongs to the part before it, which has passed already
+  if (/\ballerg/.test(all[i - 1]?.text ?? "") && isKnown(text.match(/^not (?:to )?(\w+)$/)?.[1] ?? "")) return true; // "…to soy, not peanuts"
+  if (STATES_BUDGET.test(text) || SMALL_TALK.test(`${text} `)) return true;
+  if (ABOUT_SOMEONE.test(text.replace(new RegExp(`^${OPENERS}`), "").replace(ONLY_POLITE, ""))) return false;
+  return c.kind === "question" || (c.kind === "request" && (ORDERS_FOOD.test(text) || !!dietNamed(dietWords(text))));
+}
+
+/**
+ * Such a question tells no allergy, so it is taken out: "does it say anything about a peanut allergy? I'm allergic to soy" is only about soy.
+ * But a missed allergy is worse than one too many. So the question counts, as if it told one, unless every other part of the message is
+ * clearly about something else: "it's for my son" or "I was diagnosed last year" may be about this allergy.
+ */
+function withoutTextQuestions(said: string): string {
+  const rest = said.replace(ASKS_WHAT_IT_SAYS, "");
+  return rest === said || !clausesOf(rest).every(tellsSomethingElse) ? said : rest;
+}
 
 /** The words that say whose allergy it is. A "don't" belongs to them, so that "I don't have a nut allergy" is still read as a no. */
 const WHOSE = [
@@ -411,7 +443,7 @@ const TELLS_ALLERGY = new RegExp(
 
 /** What the message tells: everything but its questions, and from a question the part that begins with "my allergy", "I have…" or "I'm allergic". */
 function toldIn(text: string): string {
-  const said = spelling(text).replace(ONLY_ASKS_WHAT_IT_SAYS, "").replace(ASKS_ABOUT_ALLERGY, "");
+  const said = withoutTextQuestions(spelling(text)).replace(ASKS_ABOUT_ALLERGY, "");
   const inQuestions = questionsOf(said).map((question) => question.slice(question.match(TELLS_ALLERGY)?.index ?? question.length));
   return [withoutQuestions(said), ...inQuestions].join(". ");
 }
@@ -428,11 +460,14 @@ const UNNAMED_ALLERGY = new RegExp(
   String.raw`${WHO} (?:(?:really|just|also|still) )?(?:(?:cant|cannot) (?:eat|have|take|tolerate|digest)|(?:dont|do not|doesnt|never) eat) ${IT})${THOUGHT_ENDS}`,
 );
 /** "Is there a peanut allergy warning? I have one." */
-const HAS_IT = new RegExp(String.raw`(?<!\b(?:do|does) )\b(?:ive|${WHO} (?:have|has))(?: got)? (?:it|that|one)${THOUGHT_ENDS}`);
+const HAS_IT = new RegExp(String.raw`(?<!\b(?:do|does) )\b(?:ive|${WHO} (?:(?:do|does|also|really) )?(?:have|has))(?: got)? (?:it|that|one)${THOUGHT_ENDS}`);
+
+/** A question, or a part that begins like one: "does it say anything about peanuts, I'm allergic". */
+const isAsked = (c: Clause) => c.kind === "question" || new RegExp(`^${OPENERS}(?:is|are|do|does|did|has|what|which|any)\\b`).test(c.text);
 
 /** The allergens that the questions in `text` are about. "Do you have egg fried rice?" asks for a dish, so it names none. */
 function askedAbout(text: string): string[] {
-  const questions = [...questionsOf(text), ...(text.match(/[^.!?;]+\?/g) ?? [])];
+  const questions = [...questionsOf(text), ...clausesOf(text).filter(isAsked).map((c) => c.text), ...(text.match(/[^.!?;]+\?/g) ?? [])];
   return questions.flatMap((question) => {
     const words = question.split(/\W+/).filter(Boolean);
     return words.filter((word, i) => {
@@ -451,7 +486,7 @@ function unnamedAllergy(text: string, namesOne: boolean): string[] {
   const before = said.slice(0, match.index);
   const sentence = before.split(/[.!?;]+/).at(-1)!;
   // "I don't think I'm allergic" denies it, and "no peanuts, I'm allergic" has named it already.
-  if (isDenied(sentence) || withoutQuestions(sentence).split(/\W+/).some((word) => word && isKnown(word))) return [];
+  if (isDenied(sentence) || clausesOf(sentence).some((c) => !isAsked(c) && c.text.split(/\W+/).some((word) => word && isKnown(word)))) return [];
   const asked = askedAbout(before);
   return asked.length || namesOne ? asked : askedAbout(said.slice(match.index! + match[0].length));
 }
