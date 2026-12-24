@@ -24,7 +24,7 @@ import { fetchCityWeather, weatherSuggestion, type WeatherHint } from "@/lib/dom
 import { buildMcpServer } from "@/mcp/server";
 import { isClearYes } from "./consent";
 import { availableModels, markFailed, markWorking, msUntilAvailable } from "./model-health";
-import { turnRules } from "./turn-rules";
+import { leftOpen, turnRules } from "./turn-rules";
 
 export const GENIE_MODEL = process.env.GENIE_MODEL ?? "gemini-3.1-flash-lite";
 export const MAX_STEPS = 10;
@@ -319,10 +319,6 @@ export function searchCaps(args: Record<string, unknown>, userText: string): { m
   return { max_total: oneAmount && (!said || said.kind === "cap") ? stated(args.max_price, money) : undefined, max_eta_minutes: stated(args.max_eta_minutes, minutes) };
 }
 
-const textOf = (m: ModelMessage) => (typeof m.content === "string" ? m.content : m.content.map((p) => (p.type === "text" ? p.text : "")).join(""));
-/** Did Genie's last reply ask the user something? */
-const askedSomething = (messages: ModelMessage[]) => !!messages.filter((m) => m.role === "assistant").map(textOf).filter(Boolean).at(-1)?.includes("?");
-
 export type GenieTurn = { db: DB; userId: string; messages: ModelMessage[]; lastUserText: string; firstModel?: string | null };
 
 export async function startGenie({ db, userId, messages, lastUserText, firstModel }: GenieTurn) {
@@ -414,7 +410,7 @@ export async function startGenie({ db, userId, messages, lastUserText, firstMode
   const used: ModelUse = { id: modelOrder(firstModel)[0], skipped: [] };
   const result = streamText({
     model: genieModel(used, firstModel),
-    instructions: systemPrompt(profile, new Date(), weather, limits) + turnRules(lastUserText, limits.max_total, askedSomething(messages)),
+    instructions: systemPrompt(profile, new Date(), weather, limits) + turnRules(lastUserText, limits.max_total, leftOpen(messages)),
     messages,
     tools,
     stopWhen: isStepCount(MAX_STEPS),

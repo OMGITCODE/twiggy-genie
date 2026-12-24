@@ -51,10 +51,10 @@ describe("who picks the dish", () => {
   });
 
   it("the first message may still get a question, if what it names isn't available", () => {
-    expect(turnRules("order from Spice House 7, whatever they recommend", null, false)).toContain("Ask only if the restaurant or the food they named isn't available");
-    expect(turnRules(ALTERNATIVE, null, true)).toContain("Don't ask them to choose again");
-    expect(turnRules(AS_ASKED, null, true)).toContain("End without a question");
-    expect(turnRules("two masala dosas please", 300, true)).toBe("");
+    expect(turnRules("order from Spice House 7, whatever they recommend", null, null)).toContain("Ask only if the restaurant or the food they named isn't available");
+    expect(turnRules(ALTERNATIVE, null, "a question")).toContain("Don't ask them to choose again");
+    expect(turnRules(AS_ASKED, null, "a question")).toContain("End without a question");
+    expect(turnRules("two masala dosas please", 300, "a question")).toBe("");
   });
 });
 
@@ -94,6 +94,8 @@ describe("the four chats", () => {
 
     const third = await say(ALTERNATIVE, triesToOrder, says("The preview above is my pick. Shall I place the order?"));
     expect(third.results).toContain("USER_CONFIRMATION_REQUIRED"); // not after the preview either
+    expect(third.instructions).toContain("If the message asks for nothing new, change nothing"); // the pick is made, so it isn't made again
+    expect(third.instructions).not.toContain("Don't ask them to choose again");
     expect(await ordered()).toEqual([]);
 
     await say("yes", triesToOrder, says("Your order is on its way."));
@@ -159,6 +161,7 @@ describe("the four chats", () => {
     await say("yes", triesToOrder, says("That is above ₹2,000. Shall I really place it for ₹2,058?"));
     const blocked = await say("you decide", triesToOrder, says("Please confirm the ₹2,058 yourself."));
     expect(blocked.results).toContain("USER_CONFIRMATION_REQUIRED");
+    expect(blocked.instructions).toContain("If the message asks for nothing new, change nothing");
     expect(await ordered()).toEqual([]);
   });
 });

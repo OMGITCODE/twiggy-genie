@@ -10,6 +10,7 @@
  * Picking a dish and ordering it are two decisions. None of these messages is a yes (consent.ts),
  * so the preview still waits for one.
  */
+import type { ModelMessage } from "ai";
 import { clausesOf, isClearRequest, plain } from "@/lib/domain/intent";
 import { budgetFromText } from "@/lib/domain/limits";
 
@@ -46,14 +47,30 @@ export function delegatedChoice(text: string): Choice {
   return ON_A_CONDITION.test(said) ? "on a condition" : "free";
 }
 
-/**
- * `maxTotal` is the limit that is saved after this message was read. `answersAQuestion`: Genie's last
- * reply asked something, so the reason and the options are already on the screen.
- */
-export function turnRules(userText: string, maxTotal: number | null, answersAQuestion: boolean): string {
+/** What the user is answering: an order on the screen that waits for a yes, a question, or nothing. */
+export type LeftOpen = "an order" | "a question" | null;
+
+/** Read from Genie's last reply, tool results included. */
+export function leftOpen(messages: ModelMessage[]): LeftOpen {
+  const end = messages.findLastIndex((m) => m.role !== "user") + 1;
+  const reply = messages.slice(messages.slice(0, end).findLastIndex((m) => m.role === "user") + 1, end);
+  // Only a preview and the second approval above ₹2,000 return these ids.
+  if (reply.some((m) => m.role === "tool" && /"(?:confirmation|challenge)_id"/.test(JSON.stringify(m.content)))) return "an order";
+  const said = reply.filter((m) => m.role === "assistant").flatMap((m) => (typeof m.content === "string" ? m.content : m.content.map((p) => (p.type === "text" ? p.text : ""))));
+  return said.some((text) => text.includes("?")) ? "a question" : null;
+}
+
+/** `maxTotal` is the limit that is saved after this message was read. */
+export function turnRules(userText: string, maxTotal: number | null, open: LeftOpen): string {
   const rules: string[] = [];
   const choice = delegatedChoice(userText);
-  if (choice && !answersAQuestion) {
+  if (choice && open === "an order") {
+    rules.push(
+      "The user has left the choice to you, but the order on the screen already is your pick for what they asked before. Change it only if this message asks for something new: " +
+        "for another dish instead, swap it; for one more dish, add one. Stay inside every limit above, and preview again. " +
+        "If the message asks for nothing new, change nothing: say in one sentence that this is your pick, and ask for a clear yes to it.",
+    );
+  } else if (choice && !open) {
     rules.push(
       "The user has left the choice of the dish to you. Pick one yourself from what they named, add it and show the preview, without asking which one they want. " +
         "Ask only if the restaurant or the food they named isn't available: then offer one alternative and wait for their answer.",
