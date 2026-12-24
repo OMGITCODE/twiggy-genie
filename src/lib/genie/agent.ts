@@ -24,6 +24,7 @@ import { fetchCityWeather, weatherSuggestion, type WeatherHint } from "@/lib/dom
 import { buildMcpServer } from "@/mcp/server";
 import { isClearYes } from "./consent";
 import { availableModels, markFailed, markWorking, msUntilAvailable } from "./model-health";
+import { turnRules } from "./turn-rules";
 
 export const GENIE_MODEL = process.env.GENIE_MODEL ?? "gemini-3.1-flash-lite";
 export const MAX_STEPS = 10;
@@ -255,7 +256,9 @@ How to order
 3. Add to cart, then ALWAYS call preview_order and show its message_for_user (items, total, address, ETA, warnings). Then stop and wait.
 4. Call place_order only when the user's latest message is a clear yes to that preview. "Yes, but make it two" is an edit: change the cart and preview again.
 5. If place_order answers HIGH_VALUE_CONFIRMATION_REQUIRED, show the total and ask the user to confirm again; on their next yes call place_order with confirmation_id and challenge_id.
-6. If a tool refuses (allergy, diet, closed, budget, nothing found), explain the reason in plain words and offer the closest safe alternative from the results. An alternative must still fit every limit the user gave (budget, delivery time, allergies); if none fits, say so instead of going over. "Suggest something else", "anything is fine" or a yes to an alternative never raises the budget. If the user wants to spend more, ask them to say it, for example "increase my budget to ₹200". If nothing fits, say so honestly. Never pick a different dish than asked without telling the user.
+6. If a tool refuses or nothing fits (allergy, diet, closed, budget, no such dish or restaurant), say why once, in plain words, and offer ONE concrete dish that fits every limit the user gave (budget, delivery time, allergies): its name, restaurant and price, then "Shall I add it?". Take one of the kind they asked for if any fits; otherwise say what it is instead ("a snack, not a dessert"). If the results show no such dish, search once more without the name of the dish.
+   If nothing at all fits, say so honestly, name the first dish in near_misses with its price, and stop: don't offer "something else" that doesn't exist. "Suggest something else", "anything is fine" or a yes to an alternative never raises the budget. If the user wants to spend more, ask them to say it, for example "increase my budget to ₹200". Never pick a different dish than asked without telling the user, and never order from another restaurant than they named before they agree.
+   Never give the same explanation or ask the same question twice. When the user accepts what you offered, add it and show the preview in that same reply.
 7. "The usual", "same as last time", "order again": call get_past_orders, then reorder with that order_id (it only fills the cart), then preview. If a past dish is not orderable_now, say why and suggest a safe swap. With no past orders, say so and ask what they'd like.
 8. Edits: "make it two" -> update_cart_item with quantity 2. "swap X for something less spicy" -> search with max_spice lower than X, then replace_cart_item. Always preview again after an edit.
 
@@ -315,6 +318,10 @@ export function searchCaps(args: Record<string, unknown>, userText: string): { m
   const stated = (v: unknown, numbers: number[]) => (typeof v === "number" && v > 0 && numbers.includes(v) ? v : undefined);
   return { max_total: oneAmount && (!said || said.kind === "cap") ? stated(args.max_price, money) : undefined, max_eta_minutes: stated(args.max_eta_minutes, minutes) };
 }
+
+const textOf = (m: ModelMessage) => (typeof m.content === "string" ? m.content : m.content.map((p) => (p.type === "text" ? p.text : "")).join(""));
+/** Did Genie's last reply ask the user something? */
+const askedSomething = (messages: ModelMessage[]) => !!messages.filter((m) => m.role === "assistant").map(textOf).filter(Boolean).at(-1)?.includes("?");
 
 export type GenieTurn = { db: DB; userId: string; messages: ModelMessage[]; lastUserText: string; firstModel?: string | null };
 
@@ -407,7 +414,7 @@ export async function startGenie({ db, userId, messages, lastUserText, firstMode
   const used: ModelUse = { id: modelOrder(firstModel)[0], skipped: [] };
   const result = streamText({
     model: genieModel(used, firstModel),
-    instructions: systemPrompt(profile, new Date(), weather, limits),
+    instructions: systemPrompt(profile, new Date(), weather, limits) + turnRules(lastUserText, limits.max_total, askedSomething(messages)),
     messages,
     tools,
     stopWhen: isStepCount(MAX_STEPS),
