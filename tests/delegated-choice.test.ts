@@ -2,8 +2,9 @@
  * "You pick": when the user leaves the choice to Genie, the next reply is a preview and not one more question.
  * Picking and ordering stay two decisions, so none of these messages is a yes.
  *
- * The chats are the four from the eval run of 24 Dec, 2:18 PM (#6, #20, #34, #39), on the real server and
- * database. Only the model is scripted. That a real model follows the rule is what the eval measures.
+ * The chats are the four that a review found in the eval run of 24 Dec, 2:18 PM (#6, #20, #34, #39), and #23
+ * from the run after it. They use the real server and database. Only the model is scripted. That a real
+ * model follows the rule is what the eval measures.
  */
 import { readFileSync } from "node:fs";
 import { eq } from "drizzle-orm";
@@ -58,7 +59,7 @@ describe("who picks the dish", () => {
   });
 });
 
-describe("the four chats", () => {
+describe("the four chats of the review, and #23", () => {
   const dish = (name: string, restaurant: string) => {
     const { id } = restaurantsJson.find((r) => r.name === restaurant)!;
     return dishesJson.find((d) => d.restaurant_id === id && d.name === name)!;
@@ -138,6 +139,17 @@ describe("the four chats", () => {
 
     await say("increase my budget to ₹184", calls("add_to_cart", { dish_id: idli.id }), calls("preview_order", {}), says("Idli Sambar, ₹184. Shall I place the order?"));
     expect([await limit(), await inCart()]).toEqual([184, ["Idli Sambar"]]);
+  });
+
+  it("#23, only what was asked for: a snack was Genie's idea, so Jain food without gluten is enough", async () => {
+    const { say, turns, inCart } = await start("veg", [], "Pune");
+    await say("jain food, gluten free", says("Are you in the mood for an evening snack, or for something sweet?"));
+    const idli = dish("Idli Sambar (Regular)", "Tadka Junction 29");
+    const second = await say(AS_ASKED, calls("search_restaurants", { query: "Jain snacks gluten free" }), calls("add_to_cart", { dish_id: idli.id }), calls("preview_order", {}), says(`Idli Sambar (Regular), ₹${idli.price}. Shall I place the order?`));
+    expect(second.results).not.toContain("NO_MATCHING_RESTAURANT"); // no dish is called a snack, and the search knows that
+    expect(second.instructions).toContain("what they wrote themselves, not the ideas you gave them");
+    expect(await inCart()).toEqual([idli.name]);
+    expect(chatQuality(turns)).toEqual({ repeated_questions: 0, left_open: false });
   });
 
   it("#39, only what was asked for: explained once, then it stops", async () => {

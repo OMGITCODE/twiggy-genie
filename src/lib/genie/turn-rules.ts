@@ -78,7 +78,7 @@ export function turnRules(userText: string, maxTotal: number | null, open: LeftO
   } else if (choice === "free") {
     rules.push(
       "The user has left the choice to you. Don't ask them to choose again, and don't ask whether to add it. Do all of this in this reply: " +
-        "(1) Pick one dish from the search results you have, or search again. It must be safe and inside every limit above. If a dish of the kind they asked for fits, take that (a dessert stays a dessert). Only if none fits, take the closest other dish. " +
+        "(1) Pick one dish from the search results you have, or search again. It must be safe and inside every limit above. If a dish of the kind they asked for fits, take that (a dessert stays a dessert). Only if none fits, take the dish you offered them before, or else the closest other one. " +
         "(2) Add it, with as many portions as they asked for, and call preview_order. " +
         '(3) Say in one sentence what you picked and how it differs from what they asked for, for example "No dessert fits ₹150, so I picked Pani Puri, a snack.", and then show message_for_user. ' +
         'The only question is whether to place the order: "you pick" is not a yes to ordering. ' +
@@ -86,7 +86,8 @@ export function turnRules(userText: string, maxTotal: number | null, open: LeftO
     );
   } else if (choice === "on a condition") {
     rules.push(
-      "The user has left the choice to you on a condition: read it in their message. If a dish meets it and fits every limit above, pick the best one now, add it and call preview_order, without asking which one. " +
+      "The user has left the choice to you on a condition: read it in their message. What they asked for is what they wrote themselves, not the ideas you gave them. " +
+        "If a dish meets it and fits every limit above, pick the best one now, add it and call preview_order, without asking which one. " +
         "If no dish does, add nothing and offer nothing else. Say in one or two short sentences what isn't available and that they can tell you when they want something different. End without a question.",
     );
   }
