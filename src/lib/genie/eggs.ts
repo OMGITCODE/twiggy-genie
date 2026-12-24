@@ -65,7 +65,7 @@ export function eggRule(eggs: Eggs, userText: string, cart: { name: string; alle
     return leavesEggsOpen(userText) ? "The user said they don't eat meat. That is saved as the diet above, so ask nothing about their diet. Go on with the food." : "";
   }
   if (eggs === "yes") {
-    return "The user has just said that they eat eggs. Dishes with egg are allowed now, meat and fish are not. Go on with the dish they asked for before your question: search for it, add it and show the preview in this reply, without asking again.";
+    return "The user has just said that they eat eggs. Dishes with egg are allowed now, meat and fish are not. Go on with what they wrote before your question. If they asked for a dish, search for it, add it and show the preview in this reply, without asking again. If they only asked about a dish, answer that it is fine and offer to add it.";
   }
   if (eggs === "no") return "The user has just said that they don't eat eggs. Don't ask about eggs again. Offer one dish without egg, the closest to what they asked for.";
   if (eggs === "unclear") return "You asked whether the user eats eggs, and this message is no clear yes, so dishes with egg stay blocked. Answer the message, and don't ask about eggs again.";
