@@ -37,7 +37,9 @@ const LIMITS: [text: string, total: string, each?: number][] = [
   // a clear correction, up or down
   ["Under 300. Actually make it 350", "change 350"],
   ["Under 300, sorry, 250", "change 250"],
+  ["Under 300. No, 250.", "change 250"],
   ["My budget is 300, actually 400", "change 400"],
+  ["Increase the total to 500", "change 500"],
   ["Under 300, actually make it 2", "cap 300"], // two pieces, not two rupees
   ["Actually I want a dosa under 500", "cap 500"], // corrects the dish, not the limit
   // the whole order, and what only reports it

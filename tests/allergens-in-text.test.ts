@@ -23,6 +23,8 @@ const SAVED: Record<string, string[]> = {
     "I'm allergic to peanuts. Also dairy.", "No peanuts whatsoever or dairy", "Please make sure that it doesn't contain peanuts or dairy", "Don't forget I'm allergic to peanuts and dairy",
     // the list stands before the word
     "peanut & dairy allergy", "peanut/dairy free", "peanut-free and dairy-free", "both peanut and dairy free please", "I have a peanut and a dairy allergy", "mujhe peanuts aur dairy se allergy hai",
+    // chat spelling
+    "im allergic 2 peanuts n dairy", "peanuts and dairy are not allowed",
   ],
   "dairy, egg": ["avoid both egg and dairy", "I can't eat either eggs or milk", "My son is allergic to eggs and my wife to dairy", "No eggs or dairy whatsoever", "absolutely nothing with dairy or eggs", "Something dairy and egg free under 300", "Intolerant to dairy and eggs"],
   "egg, peanut": ["allergic to peanuts, and to eggs", "No peanuts at all, or eggs", "No peanuts, egg allergy", "allergic to peanuts and eggs but not dairy"],

@@ -23,10 +23,10 @@ export type BudgetWords = { kind: "cap" | "change"; amount: number } | { kind: "
 
 /** "Don't spend more than 300" is a cap, not a "don't": it is read as "max 300". */
 const NOT_OVER = /\b(?:dont|do not|never|cant|cannot|shouldnt|should not|not|nothing)(?: (?:want|to|let|it|me|the|total|bill|spend|pay|afford|go|show|anything|cost|be|take|wait))* (?:more than|over|above|beyond|exceed|cross) (?=\d)/g;
-/** "₹1,500" -> "1500", so amounts are easy to match. */
+/** "₹1,500" -> "1500", so amounts are easy to match. A "no" before an amount corrects it, like "sorry": "under 300. No, 250." */
 const clean = (text: string) =>
   plain(text.replace(/\bbudget[’']s\b/gi, "budget is")).replace(/₹|\/-|\brs\.?(?=\s*\d)|\binr\b/g, " ")
-    .replace(/\bactually,/g, "actually").replace(/\s+/g, " ").replace(/\b(sorry|oops|wait|i meant?), (?=\d)/g, "$1 ").replace(NOT_OVER, "max ").trim();
+    .replace(/\bactually,/g, "actually").replace(/\s+/g, " ").replace(/\bno, (?=\d)/g, "sorry ").replace(/\b(sorry|oops|wait|i meant?), (?=\d)/g, "$1 ").replace(NOT_OVER, "max ").trim();
 
 // A number that is money, not "30 minutes", "2 plates" or "50%".
 const MONEY = String.raw`\b(\d{2,6})(?!\d)(?!\s*(?:%|(?:min|mins|minutes?|hours?|hrs?|km|kms|stars?|am|pm|people|persons?|plates?|pieces?|pcs|items?|dish|dishes)\b))`;
@@ -41,6 +41,8 @@ const AFTER = "(?:please|pls|na|yaar|bhai|now|today|completely|this time|for (?:
 const CHANGE = [
   // "increase my budget to 200", "raise the budget from 150 to 200", "make the limit 200". Not "no change budget 200".
   new RegExp(String.raw`(?<!\bno (?:budget )?)\b${RAISE}(?: ${OWN}| \d+)* ${BUDGET}\b(?:[^\d]*(?:\bfrom \d+ )?\b(?:to|upto)(?: about| around)? ?|(?: (?:limit|cap|is|at|as|of|ko|for (?:now|today|tonight|this order)))*[:= ]+)${MONEY}`),
+  // "raise the total to 500", "make the total 500"
+  new RegExp(String.raw`\b${RAISE}(?: ${OWN})* total(?: (?:to|at|upto))? (\d{3,6})\b`),
   // "my budget is now 200", "budget badha do 200", "budget 200 kar do"
   new RegExp(String.raw`\b${BUDGET}\b[^\d]*\b(?:now|badha\w*)(?: (?:at|to|is|do|ke|kar))* ?${MONEY}`),
   new RegExp(String.raw`\b${BUDGET}\b[^\d]*${MONEY}(?: (?:rupees|rupaye|rs|tak))* (?:kar do|kardo|karo|now)\b`),

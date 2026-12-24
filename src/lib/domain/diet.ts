@@ -217,12 +217,13 @@ const spelling = (text: string) =>
     .replace(/\beggless\b/g, "egg free")
     .replace(/\bnon[ -]?dairy\b/g, "no dairy")
     .replace(/\bco?eliac\b/g, "gluten intolerant")
+    .replace(/\ballergic 2 /g, "allergic to ")
     .replace(/:(?=\w)/g, ": ")
     .replace(/(allerg[^.!?;]*)[.!;]+ (?=(?:and|also|plus)\b)/g, "$1, "); // "I'm allergic to nuts. Also eggs."
 
 // ---- A list that stands AFTER its word: "no nuts or eggs", "allergic to both nuts and eggs" ----
 
-const LIST_JOINT = /,|\b(?:and|or|nor|aur|plus|as well as|but also)\b/;
+const LIST_JOINT = /,|\b(?:and|n|or|nor|aur|plus|as well as|but also)\b/;
 /** Small words before an allergen. They don't change what is meant: "both nuts", "also to eggs", "traces of nuts", "a dish that has nuts". */
 const BEFORE_ALLERGEN = new RegExp(
   "^(?:(?:both|either|also|even|to|an?|any|all|the|most|other|raw|cows|(?:my|our|his|her) \\w+ to|reactions? to|(?:kind|type|sort|trace)s? of|" +
@@ -263,8 +264,8 @@ function listAfter(words: string, strong: boolean): string[] {
 
 const LISTED_WORD = String.raw`(?:(?:an?|the) )?\w+-?`;
 const LIST = String.raw`\b((?:${LISTED_WORD}(?:, and |, or |, | and | or | aur ))*${LISTED_WORD})`;
-/** In "curry with eggs and dairy free" the eggs are wanted. */
-const FREE = new RegExp(String.raw`(?<!\b(?:with|add|extra|love|like|\d+) )${LIST} ?free\b`, "g");
+/** "Nut and gluten free", "eggs and dairy are not allowed". In "curry with eggs and dairy free" the eggs are wanted. */
+const FREE = new RegExp(String.raw`(?<!\b(?:with|add|extra|love|like|\d+) )${LIST} ?(?:free|(?:is|are) not (?:allowed|ok|okay|fine|good for me))\b`, "g");
 /** Also "lactose intolerant" and "peanuts aur dairy se allergy hai", but not "se allergy nahi hai". */
 const HAS_ALLERGY = new RegExp(String.raw`${LIST} ?(?:se |ki )?(?:allerg(?:y|ies|ic)|intoleran(?:t|ce))\b(?! nahi)`, "g");
 const NO_ALLERGY = /\bno (?:(?:\w+, )*\w+,? or )?\w+ (?:allerg(?:y|ies)|intolerances?)\b/g;
