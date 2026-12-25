@@ -157,9 +157,11 @@ Dish names (“a veg biryani and a chicken biryani”) and quantities (“2 each
   like typed text, and it can't be read as a yes. If a message is being written ("Also, no dairy"), the dish joins it as
   the next sentence and nothing is sent until you press Send (`addToDraft` in `src/lib/client/words.ts`).
 - **Only the newest menu can be tapped,** and none while a bill or the ₹2,000 question waits for an answer. Older menus
-  stay readable as "Earlier suggestions" (`openMenu` in `src/lib/client/chat-parts.ts`).
+  stay readable as "Earlier suggestions" (`openMenu` in `src/lib/client/chat-parts.ts`). When Genie searches twice in one
+  reply, each search is its own menu: only the last one can be tapped, and a dish found twice shows its newest price (`menusOf`).
 - **The tool steps can be opened.** They show a summary made from a list of approved fields: dishes, quantities, prices,
-  times and error codes. Ids, tokens, email, phone and address are left out (`src/lib/client/trace.ts`). The result itself
+  times and error codes. Every field also checks its value (a number, a code or a word from a fixed list), so free text such
+  as a search never shows. Ids, tokens, email, phone and address are left out (`src/lib/client/trace.ts`). The result itself
   is not changed, and the bill still shows the address, because you have to check it there.
 - **Voice:** tap the microphone and speak (English (India) or Hindi; Hinglish works in English mode). The words go
   into the message box and are **not sent by themselves**: you read them and press Send, so a misheard
@@ -549,7 +551,8 @@ Run `npm run test:report` to refresh the saved test counts for `/evals`.
   of the dataset is never read as a yes, a limit, an allergy or a diet. A dish that joins a draft changes nothing that the
   server reads in it (`tests/screen-words.test.ts`);
 - which menu can be tapped, and what an opened tool shows: the real answers of nine tool calls and made-up ones with ids,
-  tokens, email, phone and address, also inside lists and free text (`tests/chat-parts.test.ts`, `tests/trace.test.ts`);
+  tokens, email, phone and address, also inside lists, free text and every field that Genie fills
+  (`tests/chat-parts.test.ts`, `tests/trace.test.ts`);
 - 20 regression cases from the review over a real MCP client (`tests/regression.test.ts`).
 
 `npm run ui:smoke` caught a real bug on 21 Dec: the chat page crashed after the first message in new
@@ -585,6 +588,7 @@ AI tools are allowed in this round; this log records where they helped and how t
 
 | Date | Tool | What it helped with | How I checked it |
 |---|---|---|---|
+| 25 Dec | Claude | Two findings of my next check: a search like "dosa near 42 Sample Road" still showed the address in the tool details, and two searches in one reply were mixed, so an old price could be shown and tapped | Both examples became tests first, and both failed. Then an address was tried in every field that Genie can fill, and the browser test got a reply with two searches |
 | 25 Dec | Claude | My review of the new look: a tapped dish lost my unfinished message, old menus could still be tapped, the ₹2,000 question looked like an error, and the tool details showed ids and my address. Also the homepage picture and the evaluation dashboard | Each problem was reproduced in a browser first. Then new unit tests and a longer browser test: drafts, old menus, ₹2,000 and ₹2,001, tool details, four screen widths. The chat in it is mocked, so the 50 eval cases were not run again: server, prompts and tools are unchanged |
 | 25 Dec | Claude | A new look for every page. I asked for a better UI; the rules, the MCP tools and the grader stay as they are | All tests, the MCP test and the browser test, which now also taps a dish and opens a tool's details. The axe accessibility rules at three screen sizes find nothing. Two whole orders with the real AI through the new pages |
 | 25 Dec | Claude | The findings of my two checks after the release: "Does it say anything about a peanut allergy?" still saved peanut when "I am allergic to soy" or "What about soy?" stood next to it | Wrote my sentences and similar ones as tests first. Claude's first two versions were too loose: they missed "I suffer from that" and "find me something without it". So the rule was turned around, and I had it tried on 384 more unclear sentences: the allergy counts unless the rest is clearly about something else. The old and the new code read 2,322 messages from the tests and saved chats, and only new test sentences differ |

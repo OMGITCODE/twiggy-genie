@@ -4,7 +4,7 @@ import { useChat } from "@ai-sdk/react";
 import { DefaultChatTransport } from "ai";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { decisionsOf, dishesFrom, groupParts, isDecision, openMenu, toolError, toolOutput, type ToolPart } from "@/lib/client/chat-parts";
+import { decisionsOf, groupParts, isDecision, menusOf, openMenu, toolError, toolOutput, type ToolPart } from "@/lib/client/chat-parts";
 import { trackOrder } from "@/lib/client/live-order";
 import { listen, recognitionCtor, speak, type VoiceLang } from "@/lib/client/voice";
 import { addToDraft, rupees } from "@/lib/client/words";
@@ -240,11 +240,14 @@ export default function ChatPage() {
                   <div className="min-w-0 space-y-4">
                     {groupParts(m.parts).map((group, i) => {
                       if ("text" in group) return <Reply key={i} text={group.text} />;
-                      const open = group.tools.some((p) => p.toolCallId === menuId);
+                      const menus = menusOf(group.tools);
                       return (
                         <div key={i} className="space-y-4">
                           <ToolSteps parts={group.tools} />
-                          <DishMenu dishes={dishesFrom(group.tools)} onPick={open ? choose : undefined} writing={busy && m === last} />
+                          {menus.map((menu, i) => {
+                            const newest = i === menus.length - 1;
+                            return <DishMenu key={menu.id} dishes={menu.dishes} rows={newest ? 6 : 3} onPick={menu.id === menuId ? choose : undefined} writing={newest && busy && m === last} />;
+                          })}
                           {decisionsOf(group.tools).map((part) => {
                             const err = toolError(part);
                             const out = toolOutput(part);

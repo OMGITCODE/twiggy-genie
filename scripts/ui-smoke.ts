@@ -57,8 +57,10 @@ const viewCartTurn = () =>
 /** Turn 2: a search (dish cards) and a preview (confirmation card). */
 const dish = { dish_id: "D0008", name: "Masala Dosa (Regular)", price: 286, veg_type: "veg", jain_friendly: false, spice_level: 2, allergens: [], prep_minutes: 30, eta_minutes: 38, rating: 4.5 };
 const ADDRESS = "Flat 12, 4th Cross, Indiranagar";
+/** Genie may write anything into a search, so the tool details must not repeat it. */
+const QUERY = "dosa near 42 Sample Road, Test Colony";
 const search = (id: string, restaurant: string, dishes: object[]) =>
-  tool(id, "search_restaurants", { query: "dosa" }, { results: [{ restaurant_id: "R001", name: restaurant, top_dishes: dishes }], message: "1 match" });
+  tool(id, "search_restaurants", { query: QUERY, max_price: 300 }, { results: [{ restaurant_id: "R001", name: restaurant, top_dishes: dishes }], message: "1 match" });
 const preview = (id: string, unitPrice: number, quantity: number) =>
   tool(id, "preview_order", {}, {
     confirmation_id: "cf_mockSecret1", cart_version: 2, restaurant_id: "R001", restaurant_name: "Dosa Corner",
@@ -165,10 +167,12 @@ async function genieAnswers(page: Page, turns: string[]) {
 /** Menus, drafts, the ₹2,000 rule and the tool details, in one long mocked chat. */
 async function checkChoices(page: Page) {
   const idli = { ...dish, dish_id: "D0100", name: "Idli Sambar" };
+  const vada = { ...dish, dish_id: "D0101", name: "Medu Vada", price: 380 };
   const many = [dish, ...Array.from({ length: 6 }, (_, i) => ({ ...dish, dish_id: `D020${i}`, name: `Rava Upma ${i + 1}` }))];
   const { sent, requests } = await genieAnswers(page, [
     turn(search("s1", "Dosa Corner", many), text("a1", "First ideas.")),
-    turn(search("s2", "Idli House", [idli]), text("a2", "More ideas.")),
+    // Two searches in one reply: the idli costs less in the second one, and the vada is only in the first one.
+    turn(search("s2", "Idli House", [{ ...idli, price: 270 }, vada]), search("s3", "Idli House", [{ ...idli, price: 250 }]), text("a2", "More ideas.")),
     turn(preview("p1", 2001, 1), text("a3", "Shall I place the big order?")),
     turn(tool("o1", "place_order", { confirmation_id: "cf_mockSecret1" }, { error: { code: "HIGH_VALUE_CONFIRMATION_REQUIRED", message: `Ask again with chl_mockSecret2 for ${ADDRESS}`, amount: 2001, challenge_id: "chl_mockSecret2" } }), text("a4", "Is the amount right?")),
     turn(tool("o2", "place_order", { confirmation_id: "cf_mockSecret1", challenge_id: "chl_mockSecret2" }, { order_id: "ord_mockSecret3", total: 2001, eta_minutes: 38, items: [{ name: "Masala Dosa (Regular)", quantity: 1 }] }), text("a5", "The big order is placed.")),
@@ -202,7 +206,7 @@ async function checkChoices(page: Page) {
 
   // Two searches: the first menu can only be read now.
   const tryOldMenus = async (count: number, when: string) => {
-    for (const button of await menus.getByRole("button", { name: /from|Dosa|Idli/ }).all()) {
+    for (const button of await menus.getByRole("button", { name: /Dosa|Idli|Vada|Upma/ }).all()) {
       if (await button.isEnabled()) fail(`an old dish can be tapped ${when}`);
       await button.click({ force: true });
       await button.evaluate((el: HTMLElement) => el.focus());
@@ -214,6 +218,13 @@ async function checkChoices(page: Page) {
   if (!(await menus.first().getByText("Earlier suggestions").isVisible()) || (await page.getByText("Tap a dish to choose it").count()) !== 1) fail("the hints of the old and the new menu are wrong");
   await menus.first().getByRole("button", { name: "Show 1 more" }).click();
   if (!(await menus.first().getByText("Rava Upma 6").isVisible())) fail("an old menu does not show its other dishes");
+
+  const [middle, latest] = [menus.nth(1), menus.nth(2)];
+  const vadaRow = middle.getByRole("button", { name: "Medu Vada" });
+  if ((await menus.count()) !== 3 || (await vadaRow.isEnabled()) || !(await middle.getByText("Earlier suggestions").isVisible())) fail("a dish of the earlier search in the same reply can be tapped");
+  await vadaRow.click({ force: true });
+  await before("a dish of the earlier search", 2);
+  if ((await page.getByText("Idli Sambar").count()) !== 1 || !(await latest.getByText("₹250").isVisible()) || (await page.getByText("₹270").count())) fail("a dish found twice does not show its newest price");
 
   // A message is being written: the dish joins it, and only Send sends it.
   await input.fill("Also, no dairy");
@@ -306,11 +317,11 @@ async function checkChoices(page: Page) {
     await step.click();
   }
   const trace = shown.join("\n");
-  for (const secret of ["cf_mockSecret1", "chl_mockSecret2", "ord_mockSecret", ADDRESS, "Indiranagar", "D0008", "R001"]) {
+  for (const secret of ["cf_mockSecret1", "chl_mockSecret2", "ord_mockSecret", ADDRESS, "Indiranagar", "D0008", "R001", QUERY, "Sample Road", "Test Colony"]) {
     if (trace.includes(secret)) fail(`the tool details show "${secret}"`);
     if (!["ord_mockSecret", "Indiranagar"].includes(secret) && !requests.at(-1)!.includes(secret)) fail(`"${secret}" is missing in the chat history that goes back to Genie`);
   }
-  for (const fact of ["search words: dosa", "Masala Dosa (Regular) · ₹286 · 38 min", "1 × Masala Dosa (Regular) · ₹2,001", "arrives in: 38 min", "code: HIGH_VALUE_CONFIRMATION_REQUIRED", "amount: ₹2,001"]) {
+  for (const fact of ["search words: (hidden)", "price up to: ₹300", "Masala Dosa (Regular) · ₹286 · 38 min", "1 × Masala Dosa (Regular) · ₹2,001", "arrives in: 38 min", "code: HIGH_VALUE_CONFIRMATION_REQUIRED", "amount: ₹2,001"]) {
     if (!trace.includes(fact)) fail(`the tool details miss "${fact}"`);
   }
   console.log("ok  opened tools show dishes, prices, times and codes, but no ids and no address; the chat history is unchanged");

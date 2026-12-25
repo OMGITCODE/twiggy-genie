@@ -29,8 +29,6 @@ export const CONFIRM_TEXT = "Yes, place the order";
 export const CONFIRM_HIGH_VALUE_TEXT = "Yes, I confirm the higher amount. Place it.";
 export const CANCEL_TEXT = "No, cancel it.";
 
-const SHOWN_AT_FIRST = 6;
-
 /** What kind of dish it is, as a small picture. Phones have no room for it, and the name says it anyway. */
 function DishPicture({ name }: { name: string }) {
   const kind = dishKind(name);
@@ -41,14 +39,13 @@ function DishPicture({ name }: { name: string }) {
   );
 }
 
-/** The dishes as a printed menu. With onPick a tap chooses a dish. Without it the menu can only be read. */
-export function DishMenu({ dishes, onPick, writing }: { dishes: Dish[]; onPick?: (text: string) => void; writing: boolean }) {
+/** The dishes as a printed menu, the first rows of it. With onPick a tap chooses a dish. Without it the menu can only be read. */
+export function DishMenu({ dishes, rows, onPick, writing }: { dishes: Dish[]; rows: number; onPick?: (text: string) => void; writing: boolean }) {
   const [all, setAll] = useState(false);
-  if (dishes.length === 0) return null;
-  const more = dishes.length - SHOWN_AT_FIRST;
+  const more = dishes.length - rows;
   return (
     <div role="group" aria-label="dish options" className={`divide-y divide-line overflow-hidden rounded-2xl border ${onPick || writing ? "bg-white" : ""}`}>
-      {(all ? dishes : dishes.slice(0, SHOWN_AT_FIRST)).map((d) => (
+      {(all ? dishes : dishes.slice(0, rows)).map((d) => (
         <button key={d.dish_id} type="button" disabled={!onPick} onClick={() => onPick?.(pickText(d))}
           className="flex w-full items-center gap-3 px-4 py-2 text-left -outline-offset-2 transition-colors enabled:hover:bg-ground disabled:cursor-default">
           <DishPicture name={d.name} />
@@ -194,7 +191,7 @@ export function ToolSteps({ parts }: { parts: ToolPart[] }) {
           <TraceLines lines={trace.sent} none="Nothing." />
           <p className="font-semibold">The server answered</p>
           <TraceLines lines={trace.answered} none={open.state === "output-available" ? "Nothing." : "No answer."} />
-          <p className="border-t pt-2 text-xs text-muted">A summary. Ids, tokens and contact details are left out.</p>
+          <p className="border-t pt-2 text-xs text-muted">A summary. Search words, ids, tokens and contact details are not shown.</p>
         </div>
       )}
     </div>

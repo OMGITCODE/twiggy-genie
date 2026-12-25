@@ -33,10 +33,18 @@ function dishesOf(part: ToolPart): Dish[] {
   return [];
 }
 
-/** When Genie searched more than once: the last search first, and every dish once. */
-export function dishesFrom(parts: ToolPart[]): Dish[] {
-  const byId = new Map(parts.toReversed().flatMap(dishesOf).map((d) => [d.dish_id, d]));
-  return [...byId.values()];
+/**
+ * One menu for each search or restaurant menu, in the order Genie asked for them. The answers are never mixed: a dish
+ * that a later answer has again is only in that later menu, with its newest price and time.
+ */
+export function menusOf(tools: ToolPart[]): { id: string; dishes: Dish[] }[] {
+  const seen = new Set<string>();
+  const newestFirst = tools.toReversed().map((part) => {
+    const dishes = dishesOf(part).filter((d) => !seen.has(d.dish_id));
+    for (const d of dishes) seen.add(d.dish_id);
+    return { id: part.toolCallId, dishes };
+  });
+  return newestFirst.filter((menu) => menu.dishes.length > 0).toReversed();
 }
 
 /** The tool results the user acts on: a preview, a ₹2,000 check, or a placed order. */

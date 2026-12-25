@@ -3,7 +3,9 @@ import { eq } from "drizzle-orm";
 import { afterAll, describe, expect, it } from "vitest";
 import { getDb } from "@/db/client";
 import { profiles } from "@/db/schema";
-import { traceOf } from "@/lib/client/trace";
+import { ALLERGENS, CUISINES, DIETS, traceOf } from "@/lib/client/trace";
+import * as server from "@/lib/domain/diet";
+import restaurants from "../data/restaurants.json";
 import { closeAll, openKitchen, person } from "./helpers";
 
 afterAll(closeAll);
@@ -39,13 +41,43 @@ describe("the summary of a tool call", () => {
       sent: ["Only details that are left out here."],
       answered: ["code: HIGH_VALUE_CONFIRMATION_REQUIRED", "amount: ₹2,001"],
     });
-    expect(shown({ output: { error: { code: "ord_mockSecret3 failed" } } }).answered).toEqual(["Only details that are left out here."]);
+    expect(shown({ output: { error: { code: "ord_mockSecret3 failed" } } }).answered).toEqual(["code: (hidden)"]);
   });
 
-  it("private details inside an approved text are hidden too", () => {
-    const texts = [`dosa near ${ADDRESS}`, "dosa for asha@example.com", "call +91 98765 43210", "repeat ord_mockSecret3", "use tok-9f8e7d", "again cf_mockSecret1"];
-    for (const query of texts) {
-      const all = JSON.stringify(traceOf({ input: { query }, output: { ...preview, restaurant_name: query, items: [{ name: query, quantity: 1, unit_price: 5 }] } }));
+  it("a search text is never shown, whatever Genie wrote into it", () => {
+    // From the review: this address stands in no other field of the call, so nothing marks it as private.
+    const query = "dosa near 42 Sample Road, Test Colony";
+    const output = { no_match: { code: "NO_MATCHING_RESTAURANT", query, did_you_mean: ["Dosa Corner"] }, results: [], message: `Nothing for ${query}` };
+    expect(shown({ input: { query, max_price: 300 }, output })).toEqual({
+      sent: ["search words: (hidden)", "price up to: ₹300"],
+      answered: ["code: NO_MATCHING_RESTAURANT", "search words: (hidden)", "did you mean: Dosa Corner"],
+    });
+  });
+
+  it("an address in any other field Genie can fill is hidden too, also in a list or with a real value next to it", () => {
+    const address = "42 Sample Road, Test Colony";
+    const keys = [
+      "query", "cuisine", "diet", "quantity", "max_price", "max_item_price", "max_dish_price", "max_total", "max_eta_minutes", "min_rating", "min_spice", "max_spice",
+      "extra_allergens", "blocked_allergens", "status", "code", "user_request", "dish_id", "restaurant_name", "did_you_mean", "name", "items", "restaurant", "error",
+    ];
+    for (const key of keys) {
+      for (const value of [address, [address], ["peanut", address], { name: address }, [{ name: address, quantity: 1 }]]) {
+        const { sent } = shown({ input: { [key]: value } });
+        expect(sent.join().match(/42|Sample|Road|Test|Colony/), `${key}: ${sent}`).toBeNull();
+      }
+    }
+    expect(shown({ input: { cuisine: "South Indian", diet: "jain", extra_allergens: ["peanut", "tree_nut"] } }).sent).toEqual(["cuisine: South Indian", "diet: jain", "allergens to avoid: peanut, tree nut"]);
+  });
+
+  it("the fixed lists are the ones of the server and the dataset", () => {
+    expect([DIETS, ALLERGENS]).toEqual([server.DIETS, server.ALLERGENS]);
+    expect([...CUISINES].sort()).toEqual([...new Set(restaurants.map((r) => r.cuisine))].sort());
+  });
+
+  it("a name in an answer never repeats an id or contact details", () => {
+    const texts = [`Dosa at ${ADDRESS}`, "Dosa for asha@example.com", "Dosa +91 98765 43210", "Dosa ord_mockSecret3", "Dosa tok-9f8e7d", "Dosa cf_mockSecret1"];
+    for (const name of texts) {
+      const all = JSON.stringify(traceOf({ output: { ...preview, restaurant_name: name, items: [{ name, quantity: 1, unit_price: 5 }] } }));
       expect(SECRETS.filter((s) => all.includes(s)), all).toEqual([]);
       expect(all).toContain("(hidden)");
     }
@@ -89,6 +121,6 @@ describe("the summary of a tool call", () => {
     const all = seen.join("\n");
     expect(new Set(ids).size).toBeGreaterThan(5);
     expect([...ids, ADDRESS, "Indiranagar"].filter((secret) => all.includes(secret))).toEqual([]);
-    expect(seen).toEqual(expect.arrayContaining(["search words: dosa", "price up to: ₹300", "2 × Festival Thali · ₹2,500", "code: HIGH_VALUE_CONFIRMATION_REQUIRED", "amount: ₹2,500", "status: CANCELLED"]));
+    expect(seen).toEqual(expect.arrayContaining(["search words: (hidden)", "price up to: ₹300", "2 × Festival Thali · ₹2,500", "code: HIGH_VALUE_CONFIRMATION_REQUIRED", "amount: ₹2,500", "status: CANCELLED"]));
   });
 });

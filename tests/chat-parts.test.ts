@@ -1,7 +1,7 @@
 /** Which menu on the chat page can be tapped: only the newest one, and only while no decision is waiting. */
 import type { UIMessage } from "ai";
 import { describe, expect, it } from "vitest";
-import { decisionsOf, dishesFrom, groupParts, needsSecondYes, openMenu, type ToolPart } from "@/lib/client/chat-parts";
+import { decisionsOf, groupParts, menusOf, needsSecondYes, openMenu, type ToolPart } from "@/lib/client/chat-parts";
 import { dishKind } from "@/lib/client/dish-kinds";
 import dishes from "../data/dishes.json";
 
@@ -52,6 +52,22 @@ describe("the menu that can be tapped", () => {
 });
 
 describe("a reply in pieces", () => {
+  it("two searches in a row: the newest price counts, and a dish of the first one is not in the newest menu", () => {
+    // From the review: D1 cost ₹270 in the first search and ₹250 in the second, D2 was only in the first.
+    const at = (id: string, price: number) => ({ ...dish(id), price });
+    const first = tool("search_restaurants", "s1", { results: [{ name: "Dosa Corner", top_dishes: [at("D1", 270), at("D2", 380)] }] });
+    const second = tool("search_restaurants", "s2", { results: [{ name: "Dosa Corner", top_dishes: [at("D1", 250)] }] });
+    const menus = menusOf([first, second]);
+    expect(menus.map((m) => [m.id, ...m.dishes.map((d) => `${d.dish_id} ₹${d.price}`)])).toEqual([["s1", "D2 ₹380"], ["s2", "D1 ₹250"]]);
+    expect(openMenu([genie(first, second)], true)).toBe("s2"); // so only D1 for ₹250 can be tapped
+  });
+
+  it("an empty or failed answer makes no menu, and one that is wholly repeated later disappears", () => {
+    expect(menusOf([search("s1"), refused("o1"), search("s2", "D1"), search("s3", "D2", "D1")]).map((m) => m.id)).toEqual(["s3"]);
+    expect(menusOf([search("s1", "D1"), search("s2")]).map((m) => m.id)).toEqual(["s1"]);
+    expect(menusOf([preview("p1")])).toEqual([]);
+  });
+
   it("the ₹2,000 check is not a refusal, every other error is", () => {
     expect([secondYes("a"), refused("b"), placed("c")].map(needsSecondYes)).toEqual([true, false, false]);
   });
@@ -61,10 +77,9 @@ describe("a reply in pieces", () => {
     expect(decisionsOf([preview("p1"), secondYes("o1")]).map((p) => p.toolCallId)).toEqual(["p1", "o1"]);
   });
 
-  it("keeps the reading order, with the newest search first in a menu", () => {
+  it("keeps the reading order", () => {
     const groups = groupParts([search("s1", "D1"), search("s2", "D2", "D1"), words("Here."), preview("p1")]);
     expect(groups.map((g) => ("tools" in g ? g.tools.length : g.text))).toEqual([2, "Here.", 1]);
-    expect(dishesFrom([search("s1", "D1"), search("s2", "D2", "D1")]).map((d) => d.dish_id)).toEqual(["D2", "D1"]);
   });
 });
 
