@@ -1,45 +1,18 @@
 "use client";
 
 import { useChat } from "@ai-sdk/react";
-import { DefaultChatTransport, type UIMessage } from "ai";
+import { DefaultChatTransport } from "ai";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { decisionsOf, groupParts, isDecision, menusOf, openMenu, toolError, toolOutput, type ToolPart } from "@/lib/client/chat-parts";
 import { trackOrder } from "@/lib/client/live-order";
 import { listen, recognitionCtor, speak, type VoiceLang } from "@/lib/client/voice";
+import { addToDraft, rupees } from "@/lib/client/words";
 import { FINISH_REPLY } from "@/lib/genie/consent";
-import {
-  ConfirmCard,
-  DishCards,
-  HighValueCard,
-  PlacedCard,
-  ToolCard,
-  dishesFrom,
-  toolError,
-  toolOutput,
-  type ToolPart,
-} from "@/components/chat/ToolViews";
-
-type CartItem = { dish_id: string; name: string; unit_price: number; quantity: number; line_total: number };
-type Order = {
-  order_id: string;
-  restaurant_name?: string;
-  placed_at?: string;
-  status: string;
-  total: number;
-  minutes_remaining: number;
-  timeline: { status: string; reached: boolean }[];
-};
-type Panel = {
-  cart: {
-    restaurant: { name: string } | null;
-    items: CartItem[];
-    total: number;
-    eta_minutes: number | null;
-    warnings: string[];
-    active_limits: { max_total: number | null; blocked_allergens: string[]; diet: string };
-  };
-  orders: Order[];
-};
+import { CartPanel, isActive, type Panel } from "@/components/chat/CartPanel";
+import { Reply } from "@/components/chat/Reply";
+import { ConfirmCard, DishMenu, HighValueCard, PlacedCard, ToolSteps } from "@/components/chat/ToolViews";
+import { Icon, Logo } from "@/components/icons";
 
 const SUGGESTIONS = [
   "Order something spicy under ₹300 that arrives in 30 minutes",
@@ -48,14 +21,6 @@ const SUGGESTIONS = [
   "Where is my order?",
 ];
 
-/** The tool results the user acts on: a preview, a ₹2,000 check, or a placed order. */
-function isDecisionPart(p: UIMessage["parts"][number]): p is ToolPart {
-  if (p.type !== "dynamic-tool" || p.state !== "output-available") return false;
-  if (p.toolName === "preview_order") return !toolError(p);
-  if (p.toolName === "place_order") return !toolError(p) || toolError(p)?.code === "HIGH_VALUE_CONFIRMATION_REQUIRED";
-  return false;
-}
-
 export default function ChatPage() {
   const [input, setInput] = useState("");
   const [panel, setPanel] = useState<Panel | null>(null);
@@ -63,7 +28,7 @@ export default function ChatPage() {
   const [panelError, setPanelError] = useState(false);
   const [showPanel, setShowPanel] = useState(false); // phones: the cart opens on tap
   const bottom = useRef<HTMLDivElement>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
 
   const refreshPanel = useCallback(async () => {
     try {
@@ -79,7 +44,7 @@ export default function ChatPage() {
   // ---- voice (browser Web Speech API; see src/lib/client/voice.ts) ----
   const [micSupported, setMicSupported] = useState(false);
   const [listening, setListening] = useState(false);
-  const [voiceNote, setVoiceNote] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null); // the line below the message box
   const [voiceLang, setVoiceLang] = useState<VoiceLang>("en-IN");
   const [readAloud, setReadAloud] = useState(false);
   const stopListening = useRef<(() => void) | null>(null);
@@ -114,19 +79,26 @@ export default function ChatPage() {
     },
   });
 
+  /** Stops the mic and keeps the words that are in the message box already. */
+  const endDictation = () => {
+    stopListening.current?.();
+    stopListening.current = null;
+  };
   const toggleMic = () => {
     if (listening) return stopListening.current?.();
     const Ctor = recognitionCtor(window);
     if (!Ctor) return;
     if (typeof speechSynthesis !== "undefined") speechSynthesis.cancel(); // don't let Genie's voice be heard as yours
-    setVoiceNote(null);
+    setNote(null);
     setListening(true);
+    const typed = input.trim();
     stopListening.current = listen(Ctor, voiceLang, {
       onText: (text, final) => {
-        setInput(text);
-        if (final) setVoiceNote("Check the text, then press Send. Nothing is sent until you do.");
+        if (!stopListening.current) return; // the message was sent or changed since: a late result must not overwrite it
+        setInput(typed ? `${typed} ${text}` : text);
+        if (final) setNote("Check the text, then press Send. Nothing is sent until you do.");
       },
-      onError: (msg) => setVoiceNote(msg),
+      onError: (msg) => setNote(msg),
       onDone: () => {
         setListening(false);
         stopListening.current = null;
@@ -143,7 +115,8 @@ export default function ChatPage() {
     return () => clearTimeout(t);
   }, [toolsDone, refreshPanel]);
   // Live tracking: follow the newest active order (SSE, or polling as a fallback).
-  const activeId = panel?.orders.find((o) => !["DELIVERED", "CANCELLED"].includes(o.status))?.order_id;
+  const activeOrder = panel?.orders.find(isActive);
+  const activeId = activeOrder?.order_id;
   const [liveMode, setLiveMode] = useState<"sse" | "poll" | "stopped">("sse");
   useEffect(() => {
     if (!activeId) return;
@@ -167,233 +140,224 @@ export default function ChatPage() {
   }, [activeId]);
   useEffect(() => {
     // Braces matter: newer browsers make scrollIntoView return a Promise, and an effect may only return a cleanup function.
-    bottom.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, error]); // an error box appears after the last message, so scroll to it too
+    const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (messages.length > 0) bottom.current?.scrollIntoView({ behavior: calm ? "auto" : "smooth" });
+  }, [messages, error, activeId]); // also when an error box appears, or the progress of a new order
 
   const busy = status === "streaming" || status === "submitted";
+  const sending = useRef(false); // set at once, so a second tap is ignored even before the page has changed
+  /** Sends one message. It doesn't touch the message box, so a button never throws away what is being written there. */
   const send = (text: string) => {
-    if (!text.trim() || busy) return;
+    if (!text.trim() || busy || sending.current) return false;
     if (error) clearError();
     if (typeof speechSynthesis !== "undefined") speechSynthesis.cancel();
-    setVoiceNote(null);
-    sendMessage({ text });
-    setInput("");
+    setNote(null);
+    sending.current = true;
+    void sendMessage({ text }).finally(() => {
+      sending.current = false;
+    });
+    return true;
+  };
+  /** A tap on a dish or on a first idea. It is sent at once, unless a message is being written: then it is added to that. */
+  const choose = (text: string) => {
+    if (!input.trim()) return void send(text);
+    endDictation();
+    setInput(addToDraft(input, text));
+    setNote("Added to your message. Nothing is sent until you press Send.");
+    inputRef.current?.focus();
   };
   const startEdit = () => {
-    setInput("Change my order: ");
+    if (!input.trim()) setInput("Change my order: ");
     inputRef.current?.focus();
   };
   // Only the newest preview / ₹2,000 check gets live buttons, and only while Genie is waiting for the user.
   const last = messages.at(-1);
-  const latestDecision = last?.role === "assistant" ? last.parts.filter(isDecisionPart).at(-1) : undefined;
+  const latestDecision = last?.role === "assistant" ? last.parts.filter(isDecision).at(-1) : undefined;
   // After a failed reply: what its tools already did is real, so "Try again" must not do it twice.
   const orderPlaced = latestDecision?.toolName === "place_order" && !toolError(latestDecision);
   const toolsRan = last?.role === "assistant" && last.parts.some((p) => p.type === "dynamic-tool" && p.state === "output-available");
   const tryAgain = () => (toolsRan ? send(FINISH_REPLY) : regenerate());
   const latestPreviewId = messages
     .flatMap((m) => m.parts)
-    .filter((p): p is ToolPart => isDecisionPart(p) && p.toolName === "preview_order")
+    .filter((p): p is ToolPart => isDecision(p) && p.toolName === "preview_order")
     .at(-1)?.toolCallId;
+  const menuId = openMenu(messages, status === "ready"); // the only menu that can be tapped
   const itemCount = panel?.cart.items.reduce((n, i) => n + i.quantity, 0) ?? 0;
+  const summary = itemCount
+    ? `${itemCount} item${itemCount > 1 ? "s" : ""} · ${rupees(panel?.cart.total ?? 0)}`
+    : activeOrder
+      ? `Arrives in ${activeOrder.minutes_remaining} min`
+      : "Cart empty";
+  // Shown until Genie's own words arrive, also between two tool calls.
+  const thinking = busy && !(last?.role === "assistant" && last.parts.at(-1)?.type === "text");
 
   if (loggedOut) {
     return (
-      <p>
-        Please <Link className="text-orange-700 underline" href="/login">log in</Link> or{" "}
-        <Link className="text-orange-700 underline" href="/signup">sign up</Link> to chat with Genie.
-      </p>
+      <div className="card mx-auto my-auto max-w-md space-y-4 text-center">
+        <Logo className="mx-auto size-14" />
+        <h1 className="text-3xl">Log in to chat with Genie</h1>
+        <p className="text-muted">Genie needs to know your diet, your allergies and your city.</p>
+        <p className="flex justify-center gap-3">
+          <Link className="btn btn-main" href="/login">Log in</Link>
+          <Link className="btn" href="/signup">Sign up</Link>
+        </p>
+      </div>
     );
   }
 
   return (
-    <div className="grid grid-cols-1 gap-4 md:grid-cols-[minmax(0,1fr)_300px]">
-      {/* Phones: a one-line cart summary that opens the cart panel. */}
-      <button
-        onClick={() => setShowPanel((v) => !v)}
-        className="flex items-center justify-between rounded border bg-white px-3 py-2 text-sm md:hidden"
-        aria-expanded={showPanel}
-      >
-        <span>🛒 {itemCount ? `${itemCount} item${itemCount > 1 ? "s" : ""} · ₹${panel?.cart.total}` : "Cart empty"}</span>
-        <span className="text-orange-700">{showPanel ? "Hide" : "Show"} cart &amp; orders</span>
+    // The chat fills the screen below the header (3.5rem), and only the messages scroll.
+    <div className="mx-auto grid h-[calc(100dvh-3.5rem)] min-h-96 w-full max-w-6xl grid-cols-1 grid-rows-[auto_minmax(0,1fr)] md:grid-cols-[minmax(0,1fr)_21rem] md:grid-rows-1">
+      <h1 className="sr-only">Chat with Genie</h1>
+      {/* Phones: a one-line summary that opens the cart and the orders. */}
+      <button type="button" onClick={() => setShowPanel((v) => !v)} aria-expanded={showPanel}
+        className="flex min-h-12 items-center justify-between gap-3 border-b bg-white px-4 md:hidden">
+        <span className="flex items-center gap-2 font-semibold"><Icon name={itemCount || !activeOrder ? "bag" : "clock"} /> {summary}</span>
+        <span className="flex items-center gap-1 text-sm text-link">
+          {showPanel ? "Hide" : "Show"} cart &amp; orders <Icon name="down" className={`size-4 ${showPanel ? "rotate-180" : ""}`} />
+        </span>
       </button>
-      <section className="flex h-[calc(100dvh-13rem)] min-h-[420px] flex-col rounded border bg-white md:h-[75vh]">
-        <div className="flex-1 space-y-3 overflow-y-auto p-3 sm:p-4">
+
+      <section className={`min-h-0 flex-col md:flex ${showPanel ? "hidden" : "flex"}`}>
+        <div role="log" aria-label="Conversation" aria-busy={busy} className="relative flex min-h-0 flex-1 flex-col overflow-y-auto">
           {messages.length === 0 && (
-            <div className="space-y-2 text-sm text-neutral-600">
-              <p>Hi! Tell me what you feel like eating. I&apos;ll check your diet and allergies, and I never order without your yes.</p>
-              <div className="flex flex-wrap gap-2">
+            <div className="mx-auto my-auto w-full max-w-2xl px-4 py-6 sm:px-6">
+              <h2 className="text-4xl sm:text-5xl">What do you feel like eating?</h2>
+              <p className="mt-3 text-muted">Genie blocks dishes tagged with your selected allergens. Nothing is ordered without your yes.</p>
+              <div className="mt-6 grid gap-2 sm:grid-cols-2">
                 {SUGGESTIONS.map((s) => (
-                  <button key={s} onClick={() => send(s)} className="rounded-full border px-3 py-1 hover:bg-orange-50">{s}</button>
+                  <button key={s} type="button" onClick={() => choose(s)} className="btn justify-start py-3 text-left font-normal">{s}</button>
                 ))}
               </div>
             </div>
           )}
-          {messages.map((m) => (
-            <div key={m.id} className={m.role === "user" ? "text-right" : ""}>
-              <div className={`inline-block max-w-[95%] rounded-lg px-3 py-2 text-left text-sm sm:max-w-[90%] ${m.role === "user" ? "bg-orange-600 text-white" : "bg-neutral-100"}`}>
-                {m.parts.map((part, i) => {
-                  if (part.type === "text") return <p key={i} className="whitespace-pre-wrap">{part.text}</p>;
-                  if (part.type !== "dynamic-tool") return null;
-                  const actions = {
-                    onSend: send,
-                    onEdit: startEdit,
-                    active: part === latestDecision && status === "ready",
-                    replaced: part.toolCallId !== latestPreviewId,
-                  };
-                  const out = toolOutput(part);
-                  const err = toolError(part);
-                  return (
-                    <div key={i}>
-                      <DishCards dishes={dishesFrom(part)} />
-                      {part.toolName === "preview_order" && out && !err && <ConfirmCard preview={out as never} {...actions} />}
-                      {part.toolName === "place_order" && err?.code === "HIGH_VALUE_CONFIRMATION_REQUIRED" && <HighValueCard error={err} {...actions} />}
-                      {part.toolName === "place_order" && out && !err && <PlacedCard order={out as never} />}
-                      <ToolCard part={part} />
-                    </div>
-                  );
-                })}
+          <div className="mx-auto w-full max-w-3xl space-y-6 px-4 py-6 empty:hidden sm:px-6">
+            {messages.map((m) => {
+              if (m.role === "user") return <p key={m.id} className="bubble">{m.parts.map((p) => (p.type === "text" ? p.text : "")).join("")}</p>;
+              return (
+                <div key={m.id} className="grid gap-x-3 gap-y-2 sm:grid-cols-[1.75rem_minmax(0,36rem)]">
+                  <p className="flex items-center gap-2 self-start text-sm font-semibold text-muted"><Logo className="size-7" /> <span className="sm:sr-only">Genie</span></p>
+                  <div className="min-w-0 space-y-4">
+                    {groupParts(m.parts).map((group, i) => {
+                      if ("text" in group) return <Reply key={i} text={group.text} />;
+                      const menus = menusOf(group.tools);
+                      return (
+                        <div key={i} className="space-y-4">
+                          <ToolSteps parts={group.tools} />
+                          {menus.map((menu, i) => {
+                            const newest = i === menus.length - 1;
+                            return <DishMenu key={menu.id} dishes={menu.dishes} rows={newest ? 6 : 3} onPick={menu.id === menuId ? choose : undefined} writing={newest && busy && m === last} />;
+                          })}
+                          {decisionsOf(group.tools).map((part) => {
+                            const err = toolError(part);
+                            const out = toolOutput(part);
+                            const actions = {
+                              onSend: send,
+                              onEdit: startEdit,
+                              active: part === latestDecision && status === "ready",
+                              replaced: part.toolCallId !== latestPreviewId,
+                            };
+                            if (err) return <HighValueCard key={part.toolCallId} error={err} {...actions} />;
+                            if (part.toolName === "preview_order") return <ConfirmCard key={part.toolCallId} preview={out as never} {...actions} />;
+                            return <PlacedCard key={part.toolCallId} order={out as never} live={panel?.orders.find((o) => o.order_id === out?.order_id)} />;
+                          })}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+            {thinking && <p className="flex items-center gap-3 text-muted"><Logo className="size-7 motion-safe:animate-pulse" /> Genie is thinking…</p>}
+            {error && (
+              <div role="alert" className="rounded-2xl border border-chili bg-chili-soft p-4 text-chili">
+                <p>
+                  {error.message.startsWith("Genie")
+                    ? error.message
+                    : orderPlaced
+                      ? "The connection broke after your order was placed. You can follow it under “Recent orders”."
+                      : "Genie couldn't be reached (network or server problem). If you had just confirmed an order, check “Recent orders” before you try again."}
+                </p>
+                {!orderPlaced && <button type="button" onClick={tryAgain} className="btn mt-3 text-ink">Try again</button>}
               </div>
-            </div>
-          ))}
-          {status === "submitted" && <p className="text-sm text-neutral-500">Genie is thinking...</p>}
-          {error && (
-            <div role="alert" className="rounded border border-red-200 bg-red-50 p-3 text-sm text-red-800">
-              <p>
-                {error.message.startsWith("Genie")
-                  ? error.message
-                  : orderPlaced
-                    ? "The connection broke after your order was placed. You can follow it under “Recent orders”."
-                    : "Genie couldn't be reached (network or server problem). If you had just confirmed an order, check “Recent orders” before you try again."}
-              </p>
-              {!orderPlaced && <button onClick={tryAgain} className="mt-2 rounded border border-red-300 bg-white px-3 py-1 hover:bg-red-100">Try again</button>}
-            </div>
-          )}
+            )}
+          </div>
           <div ref={bottom} />
         </div>
-        <form
-          className="flex gap-2 border-t p-3"
-          onSubmit={(e) => {
-            e.preventDefault();
-            send(input);
-          }}
-        >
-          <input
-            ref={inputRef}
-            className="min-w-0 flex-1 rounded border p-2 text-base sm:text-sm"
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            placeholder={listening ? "Listening..." : 'Try "a vegetarian dinner without dairy under 350"'}
-            aria-label="Message to Genie"
-          />
-          {micSupported && (
-            <button
-              type="button"
-              onClick={toggleMic}
-              aria-pressed={listening}
-              aria-label={listening ? "Stop listening" : "Speak your order"}
-              title={listening ? "Stop listening" : "Speak your order"}
-              className={`rounded border px-3 text-base ${listening ? "animate-pulse border-red-400 bg-red-50" : "hover:bg-orange-50"}`}
-            >
-              {listening ? "■" : "🎤"}
-            </button>
-          )}
-          <button className="rounded bg-orange-600 px-4 text-sm text-white disabled:opacity-50" disabled={busy}>
-            Send
-          </button>
-        </form>
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-3 pb-2 text-xs text-neutral-600">
-          {voiceNote && <p role="status" className="w-full text-orange-800">{voiceNote}</p>}
-          {micSupported && (
-            <label className="flex items-center gap-1">
-              Voice language
-              <select
-                className="rounded border px-1 py-0.5"
-                value={voiceLang}
-                onChange={(e) => {
-                  const lang = e.target.value as VoiceLang;
-                  setVoiceLang(lang);
-                  localStorage.setItem("genie-voice-lang", lang);
-                }}
-              >
-                <option value="en-IN">English (India)</option>
-                <option value="hi-IN">हिन्दी (Hindi)</option>
-              </select>
-            </label>
-          )}
-          <label className="flex items-center gap-1">
-            <input
-              type="checkbox"
-              checked={readAloud}
-              onChange={(e) => {
-                setReadAloud(e.target.checked);
-                localStorage.setItem("genie-read-aloud", e.target.checked ? "1" : "0");
-                if (!e.target.checked && typeof speechSynthesis !== "undefined") speechSynthesis.cancel();
+
+        <div className="mx-auto w-full max-w-3xl px-3 pb-3 sm:px-6">
+          <form
+            className="flex items-end gap-1.5 rounded-2xl border border-edge bg-white p-1.5 pl-4 has-[textarea:focus-visible]:outline-2 has-[textarea:focus-visible]:outline-link"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!send(input)) return;
+              endDictation();
+              setInput("");
+            }}
+          >
+            {/* It grows with the text, so a message with a dish added to it can be read as a whole. Enter sends. */}
+            <textarea
+              ref={inputRef}
+              rows={1}
+              enterKeyHint="send"
+              className="field-sizing-content max-h-32 min-w-0 flex-1 resize-none self-center py-2 text-base outline-none"
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
+                e.preventDefault();
+                e.currentTarget.form?.requestSubmit();
               }}
+              placeholder={listening ? "Listening…" : "A vegetarian dinner under ₹350"}
+              aria-label="Message to Genie"
             />
-            Read replies aloud
-          </label>
+            {micSupported && (
+              <button type="button" onClick={toggleMic} aria-pressed={listening} aria-label={listening ? "Stop listening" : "Speak your order"} title={listening ? "Stop listening" : "Speak your order"}
+                className={`grid size-11 shrink-0 place-items-center rounded-xl ${listening ? "bg-chili-soft motion-safe:animate-pulse text-chili" : "text-muted hover:bg-ground"}`}>
+                <Icon name={listening ? "stop" : "mic"} className="size-5" />
+              </button>
+            )}
+            <button className="btn btn-main" disabled={busy}>Send</button>
+          </form>
+          <div className="mt-2 flex flex-wrap items-center gap-x-5 gap-y-1 px-1 text-sm text-muted">
+            {note && <p role="status" className="w-full text-link">{note}</p>}
+            {micSupported && (
+              <label className="flex items-center gap-1.5">
+                Voice language
+                <select
+                  className="rounded-md bg-transparent py-1 font-semibold"
+                  value={voiceLang}
+                  onChange={(e) => {
+                    const lang = e.target.value as VoiceLang;
+                    setVoiceLang(lang);
+                    localStorage.setItem("genie-voice-lang", lang);
+                  }}
+                >
+                  <option value="en-IN">English (India)</option>
+                  <option value="hi-IN">हिन्दी (Hindi)</option>
+                </select>
+              </label>
+            )}
+            <label className="flex cursor-pointer items-center gap-1.5 py-1">
+              <input
+                type="checkbox"
+                className="size-4 accent-ink"
+                checked={readAloud}
+                onChange={(e) => {
+                  setReadAloud(e.target.checked);
+                  localStorage.setItem("genie-read-aloud", e.target.checked ? "1" : "0");
+                  if (!e.target.checked && typeof speechSynthesis !== "undefined") speechSynthesis.cancel();
+                }}
+              />
+              Read replies aloud
+            </label>
+          </div>
         </div>
       </section>
 
-      <aside className={`space-y-4 md:block ${showPanel ? "block" : "hidden"}`}>
-        {panelError && <p className="rounded border border-amber-300 bg-amber-50 p-2 text-xs text-amber-800">Couldn&apos;t refresh your cart just now. Showing the last known state.</p>}
-        <div className="rounded border bg-white p-4 text-sm">
-          <h2 className="mb-2 font-semibold">Your cart</h2>
-          {!panel || panel.cart.items.length === 0 ? (
-            <p className="text-neutral-500">Your cart is empty. Tell Genie what you feel like eating.</p>
-          ) : (
-            <div className="space-y-2">
-              <p className="text-neutral-600">{panel.cart.restaurant?.name}</p>
-              {panel.cart.items.map((i) => (
-                <div key={i.dish_id} className="flex justify-between gap-2">
-                  <span>{i.quantity} × {i.name}</span>
-                  <span>₹{i.line_total}</span>
-                </div>
-              ))}
-              <div className="flex justify-between border-t pt-2 font-semibold">
-                <span>Total</span>
-                <span>₹{panel.cart.total}</span>
-              </div>
-              {panel.cart.eta_minutes != null && <p className="text-neutral-600">Arrives in about {panel.cart.eta_minutes} min</p>}
-              {panel.cart.warnings.map((w) => <p key={w} className="text-xs text-amber-700">{w.split(": ").slice(1).join(": ")}</p>)}
-            </div>
-          )}
-          {panel && (
-            <p className="mt-3 text-xs text-neutral-500">
-              Rules: {panel.cart.active_limits.diet}
-              {panel.cart.active_limits.blocked_allergens.length ? `, no ${panel.cart.active_limits.blocked_allergens.join(", ")}` : ""}
-              {panel.cart.active_limits.max_total ? `, max ₹${panel.cart.active_limits.max_total}` : ""}
-            </p>
-          )}
-        </div>
-        {panel && panel.orders.length > 0 && (
-          <div className="rounded border bg-white p-4 text-sm">
-            <h2 className="mb-2 font-semibold">
-              Recent orders {activeId && <span className="ml-1 text-xs font-normal text-green-700">{liveMode === "poll" ? "(refreshing every 5s)" : "● live"}</span>}
-            </h2>
-            {panel.orders.map((o) => (
-              <div key={o.order_id} className="mb-2">
-                <div className="flex justify-between gap-2">
-                  <span>
-                    {o.restaurant_name ?? "Order"} · ₹{o.total}
-                    {o.placed_at && <span className="block text-xs text-neutral-500">{new Date(o.placed_at).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}</span>}
-                  </span>
-                  <span className={o.status === "CANCELLED" ? "text-neutral-500" : "text-green-700"}>{o.status.replace(/_/g, " ")}</span>
-                </div>
-                {o.order_id === activeId && (
-                  <>
-                    <div className="mt-1 flex gap-1" aria-label="order progress">
-                      {o.timeline.map((t) => (
-                        <span key={t.status} title={t.status} className={`h-1.5 flex-1 rounded ${t.reached ? "bg-green-600" : "bg-neutral-200"}`} />
-                      ))}
-                    </div>
-                    <p className="mt-1 text-xs text-neutral-500">About {o.minutes_remaining} min to go</p>
-                  </>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
+      <aside className={`relative min-h-0 overflow-y-auto p-4 md:block md:border-l md:p-6 ${showPanel ? "" : "hidden"}`}>
+        {panelError && <p className="mb-4 rounded-xl bg-turmeric-soft p-3 text-sm text-turmeric">Couldn&apos;t refresh your cart just now. Showing the last known state.</p>}
+        <CartPanel panel={panel} polling={liveMode === "poll"} />
       </aside>
     </div>
   );
