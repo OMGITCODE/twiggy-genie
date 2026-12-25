@@ -249,12 +249,14 @@ async function main() {
 
     // Phone layout: the cart folds into a one-line summary that opens the panel.
     await page.setViewportSize({ width: 390, height: 844 });
+    // The buttons are in the HTML before React runs, and a tap that early does nothing. The page asks for the cart once React runs.
+    const cartLoaded = page.waitForResponse("**/api/me/cart", { timeout: 15_000 });
     await page.reload();
-    const toggle = page.getByRole("button", { name: /show cart/i });
-    await toggle.waitFor({ timeout: 15_000 });
-    if (await page.getByRole("heading", { name: "Your cart" }).isVisible()) fail("cart panel should be folded on a phone");
-    await toggle.click();
-    if (!(await page.getByRole("heading", { name: "Your cart" }).isVisible())) fail("cart panel did not open on a phone");
+    await cartLoaded;
+    const cartHeading = page.getByRole("heading", { name: "Your cart" });
+    if (await cartHeading.isVisible()) fail("cart panel should be folded on a phone");
+    await page.getByRole("button", { name: /show cart/i }).click();
+    await cartHeading.waitFor({ timeout: 5_000 }).catch(() => fail("cart panel did not open on a phone"));
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     if (overflow > 1) fail(`page scrolls sideways on a phone (${overflow}px)`);
     await page.getByRole("button", { name: /hide cart/i }).click();
