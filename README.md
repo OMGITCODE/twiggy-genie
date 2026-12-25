@@ -481,6 +481,7 @@ counted.
 | 25 Dec, last check | "Does this contain peanuts? I'm allergic" saved nothing: the question names the food, and "I'm allergic" doesn't say to what. In a real chat Genie warned about the dish, but the server had no limit to enforce. | The two parts are read together. "I'm allergic", "my son has an allergy" and "I can't have it" mean what the question before them asks about. "I'm not allergic" and "I'm allergic to kiwi" still save nothing (`src/lib/domain/diet.ts`). |
 | 25 Dec, after the release | "Does it say anything about a peanut allergy? I am allergic to soy" saved both, and "…? What about soy?" saved peanut. The rule from the last review worked only when the question was the whole message. Too strict, but no unsafe order. | The question is left out when every other part of the message is clearly about something else: one more question, another allergy, an order, a budget. If a part may be about the same allergy ("I was diagnosed last year", "find me something without it"), it is still saved (`src/lib/domain/diet.ts`). |
 | 25 Dec, after the release | "I'm not just allergic to peanuts, I'm allergic to soy too" saved soy only, and "I'm not sure if I'm allergic to peanuts" saved nothing. The "not" was read as a no. | "Not just", "not sure" and "not certain" don't deny an allergy any more, so it is saved. |
+| 25 Dec, sixth review | "Peanuts mat dalna", "I have 300 rupees to spend", "I have a 300 rupee budget" and "I need it in half an hour" set no limit in the code. In a real chat the AI model saved all four, but it can forget one. "I'm vegan" had no rule, and Genie called dishes "dairy-free options". | The code reads these sentences too, with their variants. "I'm vegan" is saved as vegetarian without dairy, the closest that the data can check. Genie says that the menu has no vegan label, and is told never to call a dish vegan (`src/lib/genie/vegan.ts`, `tests/other-words.test.ts`). |
 | Review | A code review found the v1 grader too lenient (see above) and that a yes like "Yes, only one" passed the yes-check. | Grader v2 with negative fixtures; the yes-check now needs every word of the reply to be approval. |
 
 ```bash
@@ -532,6 +533,8 @@ Run `npm run test:report` to refresh the saved test counts for `/evals`.
   what must save nothing. Then search, menu, add, replace, reorder and checkout with the saved list (`tests/allergens-in-text.test.ts`);
 - spending limits: several amounts in one message, corrections, a total next to a price per dish, and a ₹301 cart that a
   ₹300 limit refuses (`tests/spending-limit.test.ts`);
+- the same limits in other words: Hinglish "no" ("peanuts mat dalna"), "I have 300 rupees to spend", "in half an hour" and
+  "I'm vegan", each with questions, denials and unclear sentences that must save nothing (`tests/other-words.test.ts`);
 - a number in a restaurant name must be the same number: “Spice House 6” is not “Spice House 64”
   (`tests/restaurant-numbers.test.ts`);
 - the MCP contract (token, bearer login, the eight required tools with their types), the 8 menus with injected
@@ -564,10 +567,12 @@ Chrome versions. Re-introducing that bug makes the smoke test fail.
 - The Gemini key is on the free tier, so Genie uses Flash-Lite first. Several people chatting at once can
   hit the per-minute limit; Genie then waits briefly or says it is busy. The MCP server needs no model.
 - Limits are read from the user's words with patterns (`intent.ts`, `limits.ts` and `diet.ts` in `src/lib/domain/`), so an
-  unusual sentence can be missed. Things to avoid are read in English and a few Hinglish phrases ("peanuts se allergy hai").
-  For "peanuts mat dalna" Genie's model has to save the allergy.
+  unusual sentence can be missed. Things to avoid are read in English and in common Hinglish
+  ("peanuts se allergy hai", "peanuts mat dalna", "bina doodh ke"). In other languages Genie's model has to save the allergy.
   An unclear request to raise or remove a budget changes nothing, so the user may have to say it again as
   "remove my budget". The total is still shown in the preview for the user to approve.
+- The dataset has no vegan label. "I'm vegan" blocks meat, egg and dishes with dairy among their allergens, but honey, or ghee
+  that isn't listed, can't be checked. Genie says so and must not call a dish vegan. The model writes that sentence, so its words can vary.
 - "Add a dessert under 150" lowers the limit of the whole order to ₹150, also when a dish for ₹200 is in the cart. Genie
   then refuses and says how to raise the budget. That is the strict side: it can never cost more than the user said.
 - An external MCP client can skip saving the cap or invent the user's words. The server enforces only
@@ -588,6 +593,7 @@ AI tools are allowed in this round; this log records where they helped and how t
 
 | Date | Tool | What it helped with | How I checked it |
 |---|---|---|---|
+| 25 Dec | Claude | The five findings of my sixth review: "peanuts mat dalna", two ways to name a budget, "in half an hour", and "I'm vegan" | Wrote the sentences as tests first: 58 of 92 fail on the released code, which has no vegan rule to test. Then compared the old and the new code on 3,047 messages from the tests and saved chats: 9 differ, all of them Genie's own Hinglish replies ("26 minutes mein"), none from a user |
 | 25 Dec | Claude | Two findings of my next check: a search like "dosa near 42 Sample Road" still showed the address in the tool details, and two searches in one reply were mixed, so an old price could be shown and tapped | Both examples became tests first, and both failed. Then an address was tried in every field that Genie can fill, and the browser test got a reply with two searches |
 | 25 Dec | Claude | My review of the new look: a tapped dish lost my unfinished message, old menus could still be tapped, the ₹2,000 question looked like an error, and the tool details showed ids and my address. Also the homepage picture and the evaluation dashboard | Each problem was reproduced in a browser first. Then new unit tests and a longer browser test: drafts, old menus, ₹2,000 and ₹2,001, tool details, four screen widths. The chat in it is mocked, so the 50 eval cases were not run again: server, prompts and tools are unchanged |
 | 25 Dec | Claude | A new look for every page. I asked for a better UI; the rules, the MCP tools and the grader stay as they are | All tests, the MCP test and the browser test, which now also taps a dish and opens a tool's details. The axe accessibility rules at three screen sizes find nothing. Two whole orders with the real AI through the new pages |

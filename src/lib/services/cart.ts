@@ -9,7 +9,7 @@
 import { and, eq } from "drizzle-orm";
 import type { DB, Queryable, Tx } from "@/db/client";
 import { cartItems, cartRequests, carts, dishes, restaurants, type Diet, type Dish, type Restaurant } from "@/db/schema";
-import { asksForDiet, avoidedAllergens, checkDishForUser, dietNeeded, isNamedAfterEggs, leavesEggsOpen, mergeAllergens, normalizeAllergens, orderDietFromText, requestedDiet, stricterDiet } from "@/lib/domain/diet";
+import { asksForDiet, avoidedAllergens, checkDishForUser, dietNeeded, isNamedAfterEggs, leavesEggsOpen, mergeAllergens, normalizeAllergens, orderDietFromText, requestedDiet, stricterDiet, wantsVeganOrder } from "@/lib/domain/diet";
 import { etaMinutes } from "@/lib/domain/eta";
 import { asksToKeepCart, asksToKeepLimits, asksToRaiseBudget, asksToRaiseItemCap, asksToRelaxEta, asksToStartOver, budgetFromText, etaCapFromText, itemCapFromText } from "@/lib/domain/limits";
 import { AppError } from "@/lib/errors";
@@ -474,10 +474,12 @@ const isLooserDiet = (next: Diet, saved: Diet | null) => saved != null && next !
  */
 function statedLimits(text: string, known: Diet, startsOver = false): InlineLimits {
   const diet = (startsOver ? requestedDiet(text) : undefined) ?? orderDietFromText(text);
+  // The menu has no vegan label. Vegetarian without dairy is the closest that the data can check (genie/vegan.ts tells the user).
+  const vegan = wantsVeganOrder(text);
   return {
-    diet: known !== "nonveg" && leavesEggsOpen(text) ? undefined : diet,
+    diet: vegan ? "veg" : known !== "nonveg" && leavesEggsOpen(text) ? undefined : diet,
     max_item_price: itemCapFromText(text),
-    extra_allergens: avoidedAllergens(text),
+    extra_allergens: vegan ? mergeAllergens(avoidedAllergens(text), ["dairy"]) : avoidedAllergens(text),
     max_eta_minutes: etaCapFromText(text),
   };
 }

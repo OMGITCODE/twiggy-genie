@@ -47,6 +47,16 @@ const ALLERGEN_ALIASES: Record<string, Allergen[]> = {
   shrimp: ["shellfish"],
   crab: ["shellfish"],
   lobster: ["shellfish"],
+  // Hinglish names
+  mungfali: ["peanut"],
+  moongfali: ["peanut"],
+  mungphali: ["peanut"],
+  moongphali: ["peanut"],
+  kaju: ["tree_nut"],
+  badam: ["tree_nut"],
+  doodh: ["dairy"],
+  anda: ["egg"],
+  ande: ["egg"],
 };
 
 export type NormalizedAllergens = { allergens: Allergen[]; unknown: string[] };
@@ -275,11 +285,17 @@ export const eatsEggs = (text: string): boolean =>
  */
 export const leavesEggsOpen = (text: string): boolean => !namedDiet(text) && orderDietFromText(text) === "veg" && !avoidedAllergens(text).includes("egg");
 
+const VEGAN = /\b(?:vegans?|plant[ -]based)\b/gi;
+/** Names vegan food in any way: "I'm vegan", "is this vegan?". Not "I'm not vegan". */
+export const namesVegan = (text: string): boolean => clausesOf(plain(text)).some((c) => c.text.search(VEGAN) >= 0 && !/\b(?:non|not|isnt|arent|dont|doesnt|never)\b/.test(c.text));
+/** Vegan for the WHOLE order, read with the same rules as "vegetarian": "I'm vegan", "only vegan today", "vegan food please". Not "a vegan pizza". */
+export const wantsVeganOrder = (text: string): boolean => namesVegan(text) && namedDiet(text.replace(VEGAN, "vegetarian")) === "veg";
+
 /** "Egg Biryani" says it, "Chocolate Brownie" doesn't. */
 export const isNamedAfterEggs = (dish: string): boolean => has(EGG, dish.toLowerCase());
 
 // Clear names of an allergen. "No paneer" is often about one dish, so it doesn't hide everything with dairy.
-const ALLERGEN_NAME = /^(?:dairy|milk|lactose|gluten|wheat|soya?|peanuts?|groundnuts?|tree_nuts?|nuts?|cashews?|almonds?|eggs?|shellfish)$/;
+const ALLERGEN_NAME = /^(?:dairy|milk|lactose|gluten|wheat|soya?|peanuts?|groundnuts?|tree_nuts?|nuts?|cashews?|almonds?|eggs?|shellfish|m(?:u|oo)ng(?:f|ph)ali|kaju|badam|doodh|and[ae])$/;
 
 /**
  * A food named after its allergen, like "peanut butter" or "soy sauce". It is kept together as one word, like "tree_nut",
@@ -308,7 +324,7 @@ const spelling = (text: string) =>
 
 // ---- A list that stands AFTER its word: "no nuts or eggs", "allergic to both nuts and eggs" ----
 
-const LIST_JOINT = /,|\b(?:and|n|or|nor|aur|plus|as well as|but also)\b/;
+const LIST_JOINT = /,|\b(?:and|n|or|nor|aur|ya|plus|as well as|but also)\b/;
 /** Small words before an allergen. They don't change what is meant: "both nuts", "also to eggs", "traces of nuts", "a dish that has nuts". */
 const BEFORE_ALLERGEN = new RegExp(
   "^(?:(?:both|either|also|even|to|an?|any|all|the|most|other|raw|cows|(?:my|our|his|her) \\w+ to|reactions? to|(?:kind|type|sort|trace)s? of|" +
@@ -348,12 +364,21 @@ function listAfter(words: string, strong: boolean): string[] {
 // ---- A list that stands BEFORE its word: "nut and gluten free", "a nut and an egg allergy" ----
 
 const LISTED_WORD = String.raw`(?:(?:an?|the) )?\w+-?`;
-const LIST = String.raw`\b((?:${LISTED_WORD}(?:, and |, or |, | and | or | aur ))*${LISTED_WORD})`;
+const LIST = String.raw`\b((?:${LISTED_WORD}(?:, and |, or |, | and | or | aur | ya ))*${LISTED_WORD})`;
 /** "Nut and gluten free", "eggs and dairy are not allowed". In "curry with eggs and dairy free" the eggs are wanted. */
 const FREE = new RegExp(String.raw`(?<!\b(?:with|add|extra|love|like|\d+) )${LIST} ?(?:free|(?:is|are) not (?:allowed|ok|okay|fine|good for me))\b`, "g");
 /** Also "lactose intolerant" and "peanuts aur dairy se allergy hai", but not "se allergy nahi hai". */
 const HAS_ALLERGY = new RegExp(String.raw`${LIST} ?(?:se |ki )?(?:allerg(?:y|ies|ic)|intoleran(?:t|ce))\b(?! nahi)`, "g");
 const NO_ALLERGY = /\bno (?:(?:\w+, )*\w+,? or )?\w+ (?:allerg(?:y|ies)|intolerances?)\b/g;
+/** What Hinglish says after the food: "peanuts mat dalna", "nahi chahiye", "nahi khata". Not "mat hatana" (don't remove) or "nahi dalte?" (a fact). */
+const HINGLISH_DONT =
+  "(?:(?:ko|bhi|bilkul|please|pls|to|toh|isme|usme) )*(?:mat|na|nahi|nahin) (?:" +
+  "da?al(?:na|n[ei]|o|iye|iyega|ein|en|e|do|dena)?|(?:add|use|include|mix) kar\\w*|mila(?:na|n[ei]|o|iye|ein)|rakh(?:na|n[ei]|o|iye)|d(?:ena|o|ijiye)|chah?iye|ho(?:n[aei])?|kha(?:t[aei]|na|un?ga|ungi| sakt[aei]))";
+const HINGLISH_NO = [
+  new RegExp(String.raw`(?<!\b(?:with|add|extra|ek|\d+) )${LIST} ${HINGLISH_DONT}\b`, "g"),
+  new RegExp(String.raw`${LIST} ke bina\b(?! (?:mat|na|nahi|nahin)\b)`, "g"), // "peanuts ke bina": without peanuts
+  new RegExp(String.raw`\bbina ${LIST} ke\b`, "g"),
+];
 const wordsOf = (list: string) => list.split(LIST_JOINT).map((item) => item.trim().replace(/^(?:an?|the) |-$/g, ""));
 
 // ---- The words that say "I avoid this" ----
@@ -532,7 +557,7 @@ function unnamedAllergy(text: string, namesOne: boolean): string[] {
 export function avoidedAllergens(text: string): Allergen[] {
   const found: string[] = [];
   for (const said of toldIn(text).split(/[.!?;]+/)) {
-    for (const [, list] of apart(said).matchAll(FREE)) found.push(...wordsOf(list).filter((word) => ALLERGEN_NAME.test(word)));
+    for (const [, list] of [FREE, ...HINGLISH_NO].flatMap((pattern) => [...apart(said).matchAll(pattern)])) found.push(...wordsOf(list).filter((word) => ALLERGEN_NAME.test(word)));
     // A denied allergy is taken out, so "I don't have a nut allergy" isn't read as "don't have nuts" below.
     const sentence = said.replace(NO_ALLERGY, "").replace(HAS_ALLERGY, (match, list: string, at: number, all: string) => {
       const words = wordsOf(list);
