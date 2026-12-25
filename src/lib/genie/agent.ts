@@ -26,6 +26,7 @@ import { isClearYes } from "./consent";
 import { askAboutEggs, eggRule, eggsInChat, eggsNow } from "./eggs";
 import { availableModels, markFailed, markWorking, msUntilAvailable } from "./model-health";
 import { leftOpen, turnRules } from "./turn-rules";
+import { veganInChat, veganRule } from "./vegan";
 
 export const GENIE_MODEL = process.env.GENIE_MODEL ?? "gemini-3.1-flash-lite";
 export const MAX_STEPS = 10;
@@ -416,7 +417,7 @@ export async function startGenie({ db, userId, messages, lastUserText, firstMode
   }
 
   const weather = await weatherPromise;
-  const rules = turnRules(lastUserText, limits.max_total, leftOpen(messages), eggRule(eggs, lastUserText, eggs === "open" ? (await viewCart(db, userId)).items : []));
+  const rules = turnRules(lastUserText, limits.max_total, leftOpen(messages), eggRule(eggs, lastUserText, eggs === "open" ? (await viewCart(db, userId)).items : []), veganRule(veganInChat(messages)));
   const used: ModelUse = { id: modelOrder(firstModel)[0], skipped: [] };
   const result = streamText({
     model: genieModel(used, firstModel),

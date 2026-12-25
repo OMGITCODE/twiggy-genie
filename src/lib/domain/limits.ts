@@ -23,9 +23,20 @@ export type BudgetWords = { kind: "cap" | "change"; amount: number } | { kind: "
 
 /** "Don't spend more than 300" is a cap, not a "don't": it is read as "max 300". */
 const NOT_OVER = /\b(?:dont|do not|never|cant|cannot|shouldnt|should not|not|nothing)(?: (?:want|to|let|it|me|the|total|bill|spend|pay|afford|go|show|anything|cost|be|take|wait))* (?:more than|over|above|beyond|exceed|cross) (?=\d)/g;
+/** "Half an hour" -> "30 minutes", "1.5 hours" -> "90 minutes", "aadhe ghante" -> "30 minutes": the rules below only know minutes. */
+const HOUR = "(?:hours?|hrs?|ghant[ae])";
+const inMinutes = (text: string) =>
+  text
+    .replace(new RegExp(String.raw`\b(?:an|one|1) ${HOUR} and a half\b|\bone and a half ${HOUR}\b`, "g"), "90 minutes")
+    .replace(new RegExp(String.raw`\bhalf (?:an? )?${HOUR}\b|\ba+dh[ae] ${HOUR}\b`, "g"), "30 minutes")
+    .replace(new RegExp(String.raw`\b(\d+(?:\.\d+)?) ?${HOUR}\b`, "g"), (_, hours: string) => `${Math.round(Number(hours) * 60)} minutes`)
+    .replace(new RegExp(String.raw`\b(?:an|one|ek) ${HOUR}\b`, "g"), "60 minutes");
 /** "₹1,500" -> "1500", so amounts are easy to match. A "no" before an amount corrects it, like "sorry": "under 300. No, 250." */
 const clean = (text: string) =>
-  plain(text.replace(/\bbudget[’']s\b/gi, "budget is")).replace(/₹|\/-|\brs\.?(?=\s*\d)|\binr\b/g, " ")
+  inMinutes(plain(text.replace(/\bbudget[’']s\b/gi, "budget is")))
+    // "a 300 rupee budget", "300-rupee", "300 bucks" and "I have ₹300" are all written "300 rupees"
+    .replace(/(\d)[ -]?(?:rupees?|rupaye|rupay|bucks)\b/g, "$1 rupees").replace(/\b(have|got) (?:₹|rs\.?|inr) ?(\d+)\b/g, "$1 $2 rupees")
+    .replace(/₹|\/-|\brs\.?(?=\s*\d)|\binr\b/g, " ")
     .replace(/\bactually,/g, "actually").replace(/\s+/g, " ").replace(/\bno, (?=\d)/g, "sorry ").replace(/\b(sorry|oops|wait|i meant?), (?=\d)/g, "$1 ").replace(NOT_OVER, "max ").trim();
 
 // A number that is money, not "30 minutes", "2 plates" or "50%".
@@ -65,6 +76,9 @@ const CAP = [
   // "keep the budget at 300", "limit it to 300". Here "limit" must be the verb, not "the time limit to 45".
   new RegExp(String.raw`\b(?:keep|restrict|stick|(?<!\b(?:${OWN}|time|delivery|eta|budget|spending|money) )(?:limit|cap))(?: (?:it|budget|spending|limit|cap|${OWN}))* (?:at|to) ${MONEY}`),
   new RegExp(String.raw`\b(?:only|just) (?:have|got|spend) ?${MONEY}|\bhave only ?${MONEY}`),
+  // "I have 300 to spend", "I have 300 rupees", "mere paas 300 rupaye hain". Not "I have a 300 rupee coupon" or "I have 25 for dinner".
+  new RegExp(String.raw`(?<!\bdo i )\b(?:have|got|mere paas)(?: (?:about|around|only|just|sirf))* ${MONEY}(?: (?:rupees|rs))? (?:to spend|left|with me|on me)\b`),
+  new RegExp(String.raw`(?<!\bdo i )\b(?:have|got|mere paas)(?: (?:about|around|only|just|sirf))* ${MONEY} (?:rupees|rs)(?=$| (?:for|hai|hain)\b)`),
   new RegExp(String.raw`${MONEY}\s*(?:rupees|rupaye|rupay|rs)?\s*(?:ke andar|ke neeche|se kam|se neeche|se (?:zyada|jyada|upar) (?:nahi|nahin|mat)|tak|max|or less|or under)\b`),
 ];
 // After "forget my budget" or "increase my budget": "make it 500", "500 is fine".
@@ -260,7 +274,8 @@ const isDeadline = (c: Clause) => c.kind === "request" && !asksWhen(c) && !/\b(?
 /** The latest delivery the user asks for: "within 30 minutes". */
 export function etaCapFromText(text: string): number | undefined {
   for (const { text: part } of partsOf(text).filter(isDeadline)) {
-    const minutes = Number(part.match(/\b(?:within|in|under|at most|max|less than|up to) (\d{1,3}) ?(?:min|mins|minutes?)\b/)?.[1]);
+    const said = part.match(/\b(?:within|in|under|at most|max|less than|up to) (?:the )?(?:next )?(\d{1,3}) ?(?:min|mins|minutes?)\b/) ?? part.match(/\b(\d{1,3}) ?(?:min|mins|minutes?) (?:mein|ke andar)\b/);
+    const minutes = Number(said?.[1]);
     if (minutes > 0) return minutes;
   }
 }
