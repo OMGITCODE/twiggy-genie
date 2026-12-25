@@ -1,9 +1,12 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ProfileFields, toProfilePayload, type ProfileForm } from "@/components/ProfileFields";
+import { CopyField } from "@/components/CopyField";
+import { DeliveryFields, FoodFields, toProfilePayload, type ProfileForm } from "@/components/ProfileFields";
 import { accountMessage, accountRequest, AccountError } from "@/lib/client/account";
 import type { UserProfile } from "@/lib/services/users";
+
+const SAVED = "Saved.";
 
 function failure(err: unknown) {
   if (err instanceof AccountError && err.status === 401) window.location.replace("/login");
@@ -35,13 +38,18 @@ export default function ProfilePage() {
     return () => { active = false; };
   }, [attempt]);
 
+  function change(next: ProfileForm) {
+    setForm(next);
+    setStatus(""); // "Saved." is only true until the next change
+  }
+
   async function save() {
     if (!form || busy) return;
     setBusy("save");
     setStatus("");
     try {
       await accountRequest("/api/me/profile", "PUT", toProfilePayload(form));
-      setStatus("Saved.");
+      setStatus(SAVED);
     } catch (err) {
       setStatus(failure(err));
     } finally {
@@ -66,37 +74,41 @@ export default function ProfilePage() {
   }
 
   if (loadError) return (
-    <div className="space-y-3">
-      <p role="alert" className="text-red-700">{loadError}</p>
-      <button className="rounded border px-3 py-2" onClick={() => { setLoadError(""); setAttempt((n) => n + 1); }}>
-        Retry
-      </button>
+    <div className="card mx-auto my-auto max-w-md space-y-4">
+      <p role="alert" className="text-chili">{loadError}</p>
+      <button className="btn" onClick={() => { setLoadError(""); setAttempt((n) => n + 1); }}>Retry</button>
     </div>
   );
-  if (!form) return <p role="status">Loading…</p>;
+  if (!form) return <p role="status" className="m-auto text-muted">Loading your profile…</p>;
   return (
-    <div className="grid gap-6 md:grid-cols-2">
-      <section className="space-y-4 rounded border bg-white p-6">
-        <h1 className="text-2xl font-bold">Your profile</h1>
-        <p className="text-sm text-neutral-600">{who}</p>
-        <ProfileFields value={form} onChange={setForm} />
-        <button disabled={busy !== null} onClick={save} className="rounded bg-orange-600 px-4 py-2 text-white">{busy === "save" ? "Saving…" : "Save"}</button>
-        {status && <p role="status" className="text-sm">{status}</p>}
-      </section>
-      <section className="space-y-3 rounded border bg-white p-6 text-sm">
-        <h2 className="text-lg font-semibold">Use Twiggy from Claude, Cursor or MCP Inspector</h2>
-        <p>Create a personal token and add this server to your MCP client:</p>
-        <p>URL: <code>{typeof window !== "undefined" ? window.location.origin : ""}/mcp</code></p>
-        <p>Header: <code>Authorization: Bearer &lt;your token&gt;</code></p>
-        <button disabled={busy !== null} onClick={createToken} className="rounded border px-3 py-1">Create MCP token</button>
-        {tokenError && <p role="alert" className="text-red-700">{tokenError}</p>}
-        {token && (
-          <div className="space-y-1">
-            <p className="font-medium">Copy it now. It is shown only once:</p>
-            <code className="block break-all rounded bg-neutral-100 p-2">{token}</code>
+    <div className="mx-auto w-full max-w-6xl px-4 py-8 sm:px-6 sm:py-12">
+      <h1 className="text-4xl">Your profile</h1>
+      <p className="mt-2 text-muted">{who}</p>
+      <div className="mt-6 grid items-start gap-6 lg:grid-cols-2">
+        <section className="card">
+          <h2 className="mb-4 text-2xl">What Genie knows about you</h2>
+          <div className="space-y-5">
+            <FoodFields value={form} onChange={change} />
+            <DeliveryFields value={form} onChange={change} />
           </div>
-        )}
-      </section>
+          <div className="mt-6 flex flex-wrap items-center gap-4">
+            <button disabled={busy !== null} onClick={save} className="btn btn-main min-w-28">{busy === "save" ? "Saving…" : "Save"}</button>
+            {status && <p role="status" className={status === SAVED ? "font-semibold text-leaf" : "text-chili"}>{status}</p>}
+          </div>
+        </section>
+        <section className="card space-y-4">
+          <h2 className="text-2xl">Use Twiggy from Claude, Cursor or MCP Inspector</h2>
+          <p className="text-muted">Add this server to your MCP client. It orders with the same diet, allergies and budget as Genie.</p>
+          <CopyField label="Server URL" value={`${typeof window !== "undefined" ? window.location.origin : ""}/mcp`} />
+          {token ? (
+            <CopyField label="Header, with your token. It is shown only once, so copy it now." value={`Authorization: Bearer ${token}`} />
+          ) : (
+            <p>It also needs a personal token, sent as the header <code className="break-words">Authorization: Bearer &lt;your token&gt;</code>.</p>
+          )}
+          <button disabled={busy !== null} onClick={createToken} className="btn">{busy === "token" ? "Creating…" : "Create MCP token"}</button>
+          {tokenError && <p role="alert" className="text-chili">{tokenError}</p>}
+        </section>
+      </div>
     </div>
   );
 }

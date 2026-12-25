@@ -8,6 +8,7 @@
  *   shows a friendly message with Try again, and the phone layout works.
  *   Try again repeats the message if nothing had happened yet, asks Genie to finish
  *   if a tool already ran, and is not offered once the order went through.
+ *   Tapping a dish sends its name, and a tool's name opens what it sent and got back.
  *   Voice: with a fake microphone, speech fills the box but sends nothing by
  *   itself; with "Read replies aloud" on, Genie's reply goes to a fake speaker.
  *
@@ -93,14 +94,14 @@ async function signUpAndLogIn(page: Page) {
   if (await page.getByRole("link", { name: "Sign up" }).count()) throw new Error("Signup links to itself");
   const submit = page.getByRole("button", { name: "Sign up" });
   await submit.click();
-  if (!await page.getByPlaceholder("Name").evaluate((el) => el === document.activeElement)) throw new Error("Missing name should receive focus");
-  await page.getByPlaceholder("Name").fill("Smoke Test");
-  await page.getByPlaceholder("Email").fill(email);
-  const signupPassword = page.getByPlaceholder("Password (8+ characters)");
-  await signupPassword.fill("short");
+  if (!await page.getByLabel("Name").evaluate((el) => el === document.activeElement)) throw new Error("Missing name should receive focus");
+  await page.getByLabel("Name").fill("Smoke Test");
+  await page.getByLabel("Email").fill(email);
+  const passwordField = page.getByLabel("Password");
+  await passwordField.fill("short");
   await submit.click();
-  if (!await signupPassword.evaluate((el) => el === document.activeElement)) throw new Error("Short password was accepted");
-  await signupPassword.fill(password);
+  if (!await passwordField.evaluate((el) => el === document.activeElement)) throw new Error("Short password was accepted");
+  await passwordField.fill(password);
   await page.route("**/api/auth/signup", (r) => r.abort("failed"), { times: 1 });
   await submit.click();
   await page.getByRole("alert").filter({ hasText: "connection" }).waitFor();
@@ -108,7 +109,7 @@ async function signUpAndLogIn(page: Page) {
   await page.route("**/api/auth/signup", (r) => r.fulfill({ status: 500, contentType: "text/html", body: "<h1>Unavailable</h1>" }), { times: 1 });
   await submit.click();
   await page.getByRole("alert").filter({ hasText: "server" }).waitFor();
-  if (await page.getByPlaceholder("Email").inputValue() !== email) throw new Error("Form data lost after failed signup");
+  if (await page.getByLabel("Email").inputValue() !== email) throw new Error("Form data lost after failed signup");
   await page.route("**/api/me/profile", (r) => r.fulfill({ status: 500, body: "offline" }), { times: 1 });
   await submit.click();
   await page.waitForURL("**/profile", { timeout: 15_000 });
@@ -123,15 +124,15 @@ async function signUpAndLogIn(page: Page) {
   await page.setViewportSize({ width: 1280, height: 810 });
   await page.goto(BASE);
   await page.getByRole("link", { name: "Create an account" }).click();
-  await page.getByPlaceholder("Name").fill("Duplicate");
-  await page.getByPlaceholder("Email").fill(email);
-  await signupPassword.fill(password);
+  await page.getByLabel("Name").fill("Duplicate");
+  await page.getByLabel("Email").fill(email);
+  await passwordField.fill(password);
   await submit.click();
   await page.getByRole("alert").filter({ hasText: "already exists" }).waitFor();
   await page.getByRole("main").getByRole("link", { name: "Log in" }).click();
   await page.waitForURL("**/login");
-  await page.getByPlaceholder("Email").fill(email);
-  await page.getByPlaceholder("Password").fill(password);
+  await page.getByLabel("Email").fill(email);
+  await passwordField.fill(password);
   await page.getByRole("button", { name: /log in/i }).click();
   await page.waitForURL("**/profile", { timeout: 15_000 });
   for (const path of ["/profile", "/", "/evals"]) {
@@ -177,13 +178,13 @@ async function main() {
     `);
     await page.goto(`${BASE}/chat`);
     await page.getByRole("heading", { name: "Your cart" }).waitFor({ timeout: 15_000 });
-    const input = page.getByPlaceholder(/vegetarian dinner/);
+    const input = page.getByLabel("Message to Genie");
     if (!(await input.isVisible())) fail("chat input missing");
     if (!(await page.getByRole("button", { name: /spicy under ₹300/ }).isVisible())) fail("suggestion chips missing");
     console.log("ok  chat page: input, suggestions and cart panel");
 
     // Mock Genie: a different canned turn per request. Record what the page sends.
-    const turns = [viewCartTurn, previewTurn, outageTurn, outageAfterAddTurn, outageAfterOrderTurn, viewCartTurn];
+    const turns = [viewCartTurn, previewTurn, outageTurn, outageAfterAddTurn, outageAfterOrderTurn, previewTurn, viewCartTurn];
     const sent: string[] = [];
     await page.route("**/api/chat", (route) => {
       const body = route.request().postDataJSON() as { messages: { parts: { type: string; text?: string }[] }[] };
@@ -198,10 +199,12 @@ async function main() {
     await input.fill("hi Genie");
     await page.getByRole("button", { name: "Send" }).click();
     await page.getByText("Mocked Genie reply").waitFor({ timeout: 15_000 });
-    if (!(await page.getByText("view_cart").isVisible())) fail("tool card not shown");
+    if (!(await page.getByText("view_cart").isVisible())) fail("tool name not shown");
     await page.waitForTimeout(1500);
     if (cartCalls === 0) fail("cart panel did not refresh after the tool result");
-    console.log(`ok  mocked chat reply rendered, tool card shown, cart refreshed (${cartCalls} call(s))`);
+    await page.getByRole("button", { name: "view_cart" }).click();
+    if (!(await page.getByText("The server answered").isVisible())) fail("a tool's name does not open its input and result");
+    console.log(`ok  mocked chat reply rendered, tool shown with its details, cart refreshed (${cartCalls} call(s))`);
 
     await input.fill("a dosa please");
     await page.getByRole("button", { name: "Send" }).click();
@@ -232,13 +235,14 @@ async function main() {
     await page.getByRole("alert").filter({ hasText: "Genie placed your order" }).waitFor({ timeout: 15_000 });
     if (await tryAgain.isVisible()) fail("Try again offered although the order went through");
     const inView = () => {
-      const box = document.querySelector("[role=alert].bg-red-50")!;
-      return box.getBoundingClientRect().bottom <= box.parentElement!.getBoundingClientRect().bottom;
+      const box = document.querySelector("[role=log] [role=alert]")!;
+      return box.getBoundingClientRect().bottom <= box.closest("[role=log]")!.getBoundingClientRect().bottom;
     };
     await page.waitForFunction(inView, null, { timeout: 5_000 }).catch(() => fail("the error box is below the visible part of the chat"));
     console.log("ok  Try again never repeats work: same message, then 'finish', then not offered after an order; the error box is in view");
 
     if (!(await page.getByRole("heading", { name: "Your cart" }).isVisible())) fail("page broke after sending a message");
+    if (await page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight) > 1) fail("the whole page scrolls, not only the messages");
     if (errors.length) fail(`browser errors: ${errors.join(" | ")}`);
     console.log("ok  no browser runtime errors");
     await page.screenshot({ path: process.env.SMOKE_SCREENSHOT ?? "/tmp/ui-smoke.png", fullPage: true });
@@ -253,7 +257,13 @@ async function main() {
     if (!(await page.getByRole("heading", { name: "Your cart" }).isVisible())) fail("cart panel did not open on a phone");
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     if (overflow > 1) fail(`page scrolls sideways on a phone (${overflow}px)`);
-    console.log("ok  phone layout: cart summary opens the panel, no sideways scrolling");
+    await page.getByRole("button", { name: /hide cart/i }).click();
+    await input.fill("a dosa please");
+    await page.getByRole("button", { name: "Send" }).click();
+    await page.getByLabel("dish options").getByRole("button", { name: "Masala Dosa (Regular)" }).click();
+    await page.getByText("Mocked Genie reply").waitFor({ timeout: 15_000 });
+    if (sent.at(-1) !== "Masala Dosa (Regular) from Dosa Corner, please") fail(`tapping a dish sent "${sent.at(-1)}"`);
+    console.log("ok  phone layout: cart summary opens the panel, no sideways scrolling, tapping a dish sends its name");
 
     // Voice, with a fake microphone and speaker (headless Chromium has neither).
     // A plain string, so the TypeScript compiler can't add helpers the page doesn't have.

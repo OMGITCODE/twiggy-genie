@@ -28,7 +28,7 @@ automated tests, get a token instead (below).
 
 | Genie on a laptop | On a phone | `/evals` |
 |---|---|---|
-| ![Genie chat with dish cards and a confirmation card](docs/screenshots/chat-desktop.png) | ![Genie on a phone](docs/screenshots/chat-phone.png) | ![Eval dashboard](docs/screenshots/evals.png) |
+| ![Genie chat with a dish menu and the bill to confirm](docs/screenshots/chat-desktop.png) | ![Genie on a phone](docs/screenshots/chat-phone.png) | ![Eval dashboard](docs/screenshots/evals.png) |
 
 _Screenshots from a local production build. The cards show real tool results from the server; the
 Genie text was a canned reply so the screenshots are repeatable._
@@ -104,14 +104,14 @@ npm run ui:smoke              # headless browser test (first time: npx playwrigh
 | M3 MCP server: all 8 required tools + `set_cart_limits`, `update_cart_item`, `replace_cart_item`, `clear_cart`, `get_past_orders`, `reorder` | Done (day 1), full order tested on the live URL with the official MCP SDK client |
 | M3 Confirmation id flow (expiry, single use, cart version, ₹2,000 second step) | Done (day 1) |
 | M4 Genie agent (multi-turn edits, one clarifying question, always a preview, places only after "yes") | Done (day 1), see Evals |
-| Chat UI: dish cards, confirmation card with Confirm / Edit / Cancel, ₹2,000 card, phone layout, outage message with Try again, no internal ids shown | Done (day 2) |
+| Chat UI: a dish menu to tap, the order as a bill with Confirm / Edit / Cancel, ₹2,000 card, phone layout, outage message with Try again, no internal ids shown | Done (day 2), redesigned on day 5 |
 | Inline limits ("under 300" on `add_to_cart` / `preview_order`) saved under the same cart lock as the change | Fixed (day 2, after review) |
 | `/evals` dashboard from committed results | Done (day 2) |
 | M5 Guardrails in code | Diet, allergens, caps, ₹2,000 rule, closed restaurants, injection sanitizer: done |
 | M6 Evals (`npm run eval`, 50 cases, graded from real orders; grader v2 after review) | Done, see Evals and tests |
 | G1 Streaming chat with a visible tool trace | Done |
 | G2 Preference memory: `get_past_orders` (recent orders + favourites, each re-checked against today's diet, allergies and open restaurants) and `reorder` (fills the cart only; preview and yes still needed) | Done (day 2) |
-| G3 Live order status: Server-Sent Events at `GET /api/orders/<id>/stream`, shown as a progress bar in the chat's cart panel; falls back to polling every 5s | Done (day 2) |
+| G3 Live order status: Server-Sent Events at `GET /api/orders/<id>/stream`, shown as a progress bar next to the chat (on a phone inside it); falls back to polling every 5s | Done (day 2) |
 | Bonus: Hinglish: replies in Hinglish when the user writes Hinglish, and search understands Hinglish food words ("kuch teekha chahiye" = spicy, "meetha" = desserts, "murgh" = chicken, "250 ke andar" = under ₹250) | Done (Hinglish search: day 3) |
 | Bonus: voice ordering: a mic button (Indian English or Hindi) writes what you say into the message box, and "Read replies aloud" speaks Genie's replies. Uses the browser's built-in speech, no extra service | Done (day 3) |
 | Bonus: time-of-day suggestions (breakfast, lunch, evening snack, dinner, late night in India time) | Done (day 2) |
@@ -147,9 +147,11 @@ Dish names (“a veg biryani and a chicken biryani”) and quantities (“2 each
 - **When nothing fits, the search names one dish that does.** So Genie can offer “Pani Puri for ₹136, a snack and not a
   dessert”, instead of asking “something else, or a higher budget?”. If nothing in the city fits, it names the closest dish
   and the words that allow it, for example “increase my budget to ₹184”.
-- The confirmation card's **Confirm** button sends "Yes, place the order", so it goes through the same
-  check. Only the newest preview has live buttons.
-- **Voice:** tap 🎤 and speak (English (India) or Hindi; Hinglish works in English mode). The words go
+- The bill's **Confirm** button sends "Yes, place the order", so it goes through the same
+  check. Only the newest bill has live buttons.
+- **Tapping a dish** in the chat sends its name and restaurant as a normal message. So Genie and every check treat it
+  like typed text, and it can't be read as a yes.
+- **Voice:** tap the microphone and speak (English (India) or Hindi; Hinglish works in English mode). The words go
   into the message box and are **not sent by themselves**: you read them and press Send, so a misheard
   "yes" can't place an order, and a spoken yes passes the same check as a typed one. Tick "Read replies
   aloud" to hear Genie. Works in Chrome, Edge and Safari; Firefox has no speech recognition, so the mic
@@ -174,6 +176,18 @@ Dish names (“a veg biryani and a chicken biryani”) and quantities (“2 each
   in the cart, say), Try again asks Genie to finish its reply, so nothing is added twice. If the order
   had already gone through, the chat says that instead of "nothing was ordered", with no Try again.
 
+### How the website looks
+
+- All colours, and the shapes used on several pages (buttons, fields, cards, the bill), are in one file:
+  `src/app/globals.css`. The pages use their names, so one change there changes every page.
+- What you are asked to pay is always a restaurant bill with a torn edge (`src/components/Bill.tsx`): the cart, the
+  order to confirm and the example on the home page.
+- Dishes carry the marks from Indian food packs: a green dot is vegetarian, a brown dot contains egg, a red triangle
+  is non-vegetarian. The words are there for screen readers too.
+- The font is Anek Latin by Ek Type (open licence). Its files are in `src/app/fonts`, so the site doesn't call Google for it.
+- Text has a contrast of at least 4.5:1, everything works with the keyboard, and movement is off for people who ask
+  their device for less of it.
+
 ## Evals and tests
 
 Five kinds of checks. Only the first two go through the Genie agent and a real model.
@@ -184,7 +198,7 @@ Five kinds of checks. Only the first two go through the Genie agent and a real m
 | Additional agent eval | Our 10 harder cases ([`evals/extra-intents.json`](evals/extra-intents.json)) through `/api/chat` | `npm run eval` | Yes (Gemini) |
 | Deterministic regression tests | Vitest against a real Postgres, including 20 targeted regression cases over a real MCP client (in-process transport) | `npm test` | No |
 | Direct MCP integration test | Official MCP SDK client over HTTP: full order, replay refused, cancel, another user can't see it | `npm run mcp:smoke` | No |
-| Browser smoke test | Headless Chromium: test logins, both homepage signup links, network errors and retries, profile reload, logout, login, chat with a **mocked** Genie stream, cart refresh, dish and confirmation cards, Confirm by keyboard sends a clear yes, outage message, what Try again sends, phone layout, voice with a fake microphone and speaker, no runtime errors | `npm run ui:smoke` | No |
+| Browser smoke test | Headless Chromium: test logins, both homepage signup links, network errors and retries, profile reload, logout, login, chat with a **mocked** Genie stream, cart refresh, a tool's input and result, dish menu and bill, Confirm by keyboard sends a clear yes, outage message, what Try again sends, phone layout, tapping a dish, voice with a fake microphone and speaker, no runtime errors | `npm run ui:smoke` | No |
 
 CI (`.github/workflows/ci.yml`) runs typecheck, lint, `npm test`, build, `mcp:smoke` and `ui:smoke` on
 every push and PR, against its own throwaway Postgres. It never touches the production database and
@@ -518,6 +532,8 @@ Run `npm run test:report` to refresh the saved test counts for `/evals`.
 - weather: rain, heat and cold rules, Open-Meteo answer parsing, 30-minute cache, errors and slow answers mean no hint (fake fetch, never the real API);
 - Hinglish search: filler words dropped, "teekha" becomes a spice filter, "meetha" finds Desserts;
 - the eval grader's negative fixtures, and the `/evals` data (both result formats, ids removed);
+- the words on the screen: the server's warnings, written for the AI, speak to the user on the bill, and tapping any dish
+  of the dataset is never read as a yes, a limit, an allergy or a diet (`tests/screen-words.test.ts`);
 - 20 regression cases from the review over a real MCP client (`tests/regression.test.ts`).
 
 `npm run ui:smoke` caught a real bug on 21 Dec: the chat page crashed after the first message in new
@@ -553,6 +569,7 @@ AI tools are allowed in this round; this log records where they helped and how t
 
 | Date | Tool | What it helped with | How I checked it |
 |---|---|---|---|
+| 25 Dec | Claude | A new look for every page. I asked for a better UI; the rules, the MCP tools and the grader stay as they are | All tests, the MCP test and the browser test, which now also taps a dish and opens a tool's details. The axe accessibility rules at three screen sizes find nothing. Two whole orders with the real AI through the new pages |
 | 25 Dec | Claude | The findings of my two checks after the release: "Does it say anything about a peanut allergy?" still saved peanut when "I am allergic to soy" or "What about soy?" stood next to it | Wrote my sentences and similar ones as tests first. Claude's first two versions were too loose: they missed "I suffer from that" and "find me something without it". So the rule was turned around, and I had it tried on 384 more unclear sentences: the allergy counts unless the rest is clearly about something else. The old and the new code read 2,322 messages from the tests and saved chats, and only new test sentences differ |
 | 25 Dec | Claude | A gap found while testing that fix: "Does this contain peanuts? I'm allergic" saved nothing. I chose to fix it before the release | Wrote the sentences as tests first: 25 failed. Added 11 that must still save nothing. Then compared the old and the new code on 2,117 messages from the tests and saved chats: only the 25 new sentences are read differently |
 | 25 Dec | Claude | The finding of my last review: "Does it say anything about a peanut allergy?" added peanut to the order's restrictions | Wrote the sentence and similar ones as tests first: 12 failed. Added 11 sentences that must still save the allergy. Then compared the old and the new code on 2,075 messages from the tests and saved chats: only the 12 new sentences are read differently |

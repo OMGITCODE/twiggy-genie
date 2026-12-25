@@ -1,5 +1,130 @@
 @import "tailwindcss";
 
-body {
-  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+/*
+ * The whole look of the website lives in this file.
+ * 1. Tokens: every colour has one name. "--color-brand" gives the classes bg-brand, text-brand and so on,
+ *    so changing a value here changes it on every page.
+ * 2. Building blocks: buttons, form fields, cards and the bill, used on several pages.
+ */
+@theme {
+  --font-sans: var(--font-rupee), var(--font-anek), ui-sans-serif, system-ui, sans-serif;
+
+  --color-ink: #1b1d1a; /* text */
+  --color-muted: #5a6058; /* second-level text */
+  --color-line: #dde1da; /* thin lines between things */
+  --color-edge: #7f877c; /* the outline of fields and buttons (3:1 contrast, so it can be found) */
+  --color-ground: #f4f6f3; /* page background */
+  --color-brand: #ff7a1a; /* the one main button, always with ink text on it */
+  --color-brand-dark: #f06a0a;
+  --color-link: #b64508;
+  --color-leaf: #1f7a3f; /* good: vegetarian, passed, placed */
+  --color-leaf-soft: #e7f3ea;
+  --color-turmeric: #8a5a00; /* careful: over the usual budget, a big amount */
+  --color-turmeric-soft: #fff3d6;
+  --color-chili: #b3261e; /* stop: errors and refusals */
+  --color-chili-soft: #fdecea;
+}
+
+@layer base {
+  *,
+  ::before,
+  ::after {
+    border-color: var(--color-line);
+  }
+  body {
+    background: var(--color-ground);
+    color: var(--color-ink);
+  }
+  h1,
+  h2,
+  h3 {
+    font-weight: 700;
+    font-stretch: 88%; /* a little narrower, like the painted board above a restaurant */
+    text-wrap: balance;
+  }
+  code {
+    font-size: 0.9em;
+  }
+  button,
+  summary,
+  select {
+    cursor: pointer;
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-link);
+    outline-offset: 2px;
+  }
+}
+
+@layer components {
+  .btn {
+    @apply inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-edge bg-white px-4 font-semibold transition-colors hover:bg-ground disabled:cursor-not-allowed disabled:opacity-60;
+  }
+  /* One sharp corner, like the leaf in the logo. */
+  .btn-main {
+    @apply rounded-bl-sm border-transparent bg-brand hover:bg-brand-dark;
+  }
+  .field {
+    @apply mt-1.5 block min-h-11 w-full rounded-xl border border-edge bg-white px-3 text-base font-normal;
+  }
+  .card {
+    @apply rounded-2xl border bg-white p-5 sm:p-6;
+  }
+  select.field {
+    appearance: none;
+    background: white url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%231b1d1a' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E") no-repeat right 0.75rem center / 1rem;
+    padding-right: 2.25rem;
+  }
+  /* A choice as a big button. The real radio or checkbox is inside, invisible, so the keyboard and screen readers still work. */
+  .choice {
+    @apply flex min-h-11 cursor-pointer items-center gap-2 rounded-xl border border-edge bg-white px-3 transition-colors;
+  }
+  .choice:hover {
+    @apply bg-ground;
+  }
+  .choice:has(:checked) {
+    @apply border-ink bg-ink text-white;
+  }
+  .choice:has(:focus-visible) {
+    outline: 2px solid var(--color-link);
+    outline-offset: 2px;
+  }
+  .chip {
+    @apply inline-flex items-center gap-1 rounded-full border bg-white px-2.5 py-0.5 text-sm;
+  }
+  /* What the user said. Genie's own words have no bubble. */
+  .bubble {
+    @apply ml-auto w-fit max-w-[85%] rounded-2xl rounded-br-sm bg-ink px-4 py-2 whitespace-pre-wrap text-white;
+  }
+  .link {
+    @apply text-link underline underline-offset-2 hover:text-ink;
+  }
+
+  /*
+   * The bill: white paper with a torn lower edge. It is used for everything the user is asked to pay.
+   * The inner element is cut with a mask, so the outline is drawn by the outer one.
+   */
+  .bill {
+    filter: drop-shadow(0 0 0.5px rgb(27 29 26 / 0.5)) drop-shadow(0 2px 6px rgb(27 29 26 / 0.08));
+  }
+  .bill > * {
+    @apply rounded-t-lg bg-white p-4 pb-6 sm:p-5 sm:pb-7;
+    mask: conic-gradient(from -45deg at bottom, #0000, #000 1deg 89deg, #0000 90deg) 50% / 12px 100%;
+  }
+  /* A new bill in the chat (and the example on the home page) comes out of the printer, top line first. */
+  @media (prefers-reduced-motion: no-preference) {
+    [role="log"] .bill,
+    figure .bill {
+      animation: print 0.5s ease-out;
+    }
+  }
+}
+
+@keyframes print {
+  from {
+    clip-path: inset(-8px -8px 100% -8px);
+  }
+  to {
+    clip-path: inset(-8px);
+  }
 }
