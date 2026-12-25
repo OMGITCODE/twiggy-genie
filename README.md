@@ -26,9 +26,13 @@ sets their profiles back to this table. For a private account, click **Sign up**
 of 8+ characters; no email is sent) and set your city, diet and allergies. It takes 20 seconds. For
 automated tests, get a token instead (below).
 
-| Genie on a laptop | On a phone | `/evals` |
+| Homepage | The bill to confirm | The menu on a phone |
 |---|---|---|
-| ![Genie chat with a dish menu and the bill to confirm](docs/screenshots/chat-desktop.png) | ![Genie on a phone](docs/screenshots/chat-phone.png) | ![Eval dashboard](docs/screenshots/evals.png) |
+| ![Homepage: Good food. Your rules.](docs/screenshots/home.png) | ![Genie chat with the bill to confirm](docs/screenshots/chat-desktop.png) | ![The dish menu on a phone](docs/screenshots/chat-phone.png) |
+
+| Above ₹2,000: the second confirmation | Evaluation dashboard (`/evals`) |
+|---|---|
+| ![Second confirmation required, in amber](docs/screenshots/second-confirmation.png) | ![Evaluation dashboard](docs/screenshots/evals.png) |
 
 _Screenshots from a local production build. The cards show real tool results from the server; the
 Genie text was a canned reply so the screenshots are repeatable._
@@ -150,7 +154,13 @@ Dish names (“a veg biryani and a chicken biryani”) and quantities (“2 each
 - The bill's **Confirm** button sends "Yes, place the order", so it goes through the same
   check. Only the newest bill has live buttons.
 - **Tapping a dish** in the chat sends its name and restaurant as a normal message. So Genie and every check treat it
-  like typed text, and it can't be read as a yes.
+  like typed text, and it can't be read as a yes. If a message is being written ("Also, no dairy"), the dish joins it as
+  the next sentence and nothing is sent until you press Send (`addToDraft` in `src/lib/client/words.ts`).
+- **Only the newest menu can be tapped,** and none while a bill or the ₹2,000 question waits for an answer. Older menus
+  stay readable as "Earlier suggestions" (`openMenu` in `src/lib/client/chat-parts.ts`).
+- **The tool steps can be opened.** They show a summary made from a list of approved fields: dishes, quantities, prices,
+  times and error codes. Ids, tokens, email, phone and address are left out (`src/lib/client/trace.ts`). The result itself
+  is not changed, and the bill still shows the address, because you have to check it there.
 - **Voice:** tap the microphone and speak (English (India) or Hindi; Hinglish works in English mode). The words go
   into the message box and are **not sent by themselves**: you read them and press Send, so a misheard
   "yes" can't place an order, and a spoken yes passes the same check as a typed one. Tick "Read replies
@@ -182,6 +192,9 @@ Dish names (“a veg biryani and a chicken biryani”) and quantities (“2 each
   `src/app/globals.css`. The pages use their names, so one change there changes every page.
 - What you are asked to pay is always a restaurant bill with a torn edge (`src/components/Bill.tsx`): the cart, the
   order to confirm and the example on the home page.
+- The masala dosa on the homepage is our own drawing (`src/app/masala-dosa.svg`), so the page loads no picture from another site.
+- The small picture next to a dish comes from a list made by hand for the 47 dish names, because the catalogue has no
+  category (`src/lib/client/dish-kinds.ts`). A name that isn't on the list gets no picture. Phones don't show them.
 - Dishes carry the marks from Indian food packs: a green dot is vegetarian, a brown dot contains egg, a red triangle
   is non-vegetarian. The words are there for screen readers too.
 - The font is Anek Latin by Ek Type (open licence). Its files are in `src/app/fonts`, so the site doesn't call Google for it.
@@ -198,7 +211,7 @@ Five kinds of checks. Only the first two go through the Genie agent and a real m
 | Additional agent eval | Our 10 harder cases ([`evals/extra-intents.json`](evals/extra-intents.json)) through `/api/chat` | `npm run eval` | Yes (Gemini) |
 | Deterministic regression tests | Vitest against a real Postgres, including 20 targeted regression cases over a real MCP client (in-process transport) | `npm test` | No |
 | Direct MCP integration test | Official MCP SDK client over HTTP: full order, replay refused, cancel, another user can't see it | `npm run mcp:smoke` | No |
-| Browser smoke test | Headless Chromium: test logins, both homepage signup links, network errors and retries, profile reload, logout, login, chat with a **mocked** Genie stream, cart refresh, a tool's input and result, dish menu and bill, Confirm by keyboard sends a clear yes, outage message, what Try again sends, phone layout, tapping a dish, voice with a fake microphone and speaker, no runtime errors | `npm run ui:smoke` | No |
+| Browser smoke test | Headless Chromium: test logins, both homepage signup links, network errors and retries, profile reload, logout, login, chat with a **mocked** Genie stream, cart refresh, dish menu and bill, a tapped dish with and without a draft, old menus, the ₹2,001 and ₹2,000 checkout, tool details without ids or address, Confirm by keyboard sends a clear yes, outage message, what Try again sends, layouts at 320, 390, 768 and 1366 px, voice with a fake microphone and speaker, no runtime errors | `npm run ui:smoke` | No |
 
 CI (`.github/workflows/ci.yml`) runs typecheck, lint, `npm test`, build, `mcp:smoke` and `ui:smoke` on
 every push and PR, against its own throwaway Postgres. It never touches the production database and
@@ -533,7 +546,10 @@ Run `npm run test:report` to refresh the saved test counts for `/evals`.
 - Hinglish search: filler words dropped, "teekha" becomes a spice filter, "meetha" finds Desserts;
 - the eval grader's negative fixtures, and the `/evals` data (both result formats, ids removed);
 - the words on the screen: the server's warnings, written for the AI, speak to the user on the bill, and tapping any dish
-  of the dataset is never read as a yes, a limit, an allergy or a diet (`tests/screen-words.test.ts`);
+  of the dataset is never read as a yes, a limit, an allergy or a diet. A dish that joins a draft changes nothing that the
+  server reads in it (`tests/screen-words.test.ts`);
+- which menu can be tapped, and what an opened tool shows: the real answers of nine tool calls and made-up ones with ids,
+  tokens, email, phone and address, also inside lists and free text (`tests/chat-parts.test.ts`, `tests/trace.test.ts`);
 - 20 regression cases from the review over a real MCP client (`tests/regression.test.ts`).
 
 `npm run ui:smoke` caught a real bug on 21 Dec: the chat page crashed after the first message in new
@@ -569,6 +585,7 @@ AI tools are allowed in this round; this log records where they helped and how t
 
 | Date | Tool | What it helped with | How I checked it |
 |---|---|---|---|
+| 25 Dec | Claude | My review of the new look: a tapped dish lost my unfinished message, old menus could still be tapped, the ₹2,000 question looked like an error, and the tool details showed ids and my address. Also the homepage picture and the evaluation dashboard | Each problem was reproduced in a browser first. Then new unit tests and a longer browser test: drafts, old menus, ₹2,000 and ₹2,001, tool details, four screen widths. The chat in it is mocked, so the 50 eval cases were not run again: server, prompts and tools are unchanged |
 | 25 Dec | Claude | A new look for every page. I asked for a better UI; the rules, the MCP tools and the grader stay as they are | All tests, the MCP test and the browser test, which now also taps a dish and opens a tool's details. The axe accessibility rules at three screen sizes find nothing. Two whole orders with the real AI through the new pages |
 | 25 Dec | Claude | The findings of my two checks after the release: "Does it say anything about a peanut allergy?" still saved peanut when "I am allergic to soy" or "What about soy?" stood next to it | Wrote my sentences and similar ones as tests first. Claude's first two versions were too loose: they missed "I suffer from that" and "find me something without it". So the rule was turned around, and I had it tried on 384 more unclear sentences: the allergy counts unless the rest is clearly about something else. The old and the new code read 2,322 messages from the tests and saved chats, and only new test sentences differ |
 | 25 Dec | Claude | A gap found while testing that fix: "Does this contain peanuts? I'm allergic" saved nothing. I chose to fix it before the release | Wrote the sentences as tests first: 25 failed. Added 11 that must still save nothing. Then compared the old and the new code on 2,117 messages from the tests and saved chats: only the 25 new sentences are read differently |

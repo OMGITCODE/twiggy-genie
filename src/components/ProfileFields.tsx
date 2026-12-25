@@ -36,7 +36,7 @@ export function FoodFields({ value, onChange }: FieldsProps) {
       </fieldset>
       <fieldset>
         <legend className="font-semibold">Allergies</legend>
-        <p className="text-sm text-muted">Dishes with these are never ordered for you.</p>
+        <p className="text-sm text-muted">Genie blocks dishes tagged with your selected allergens. The tags come from the menu data, so with a serious allergy also ask the restaurant.</p>
         <div className="mt-1.5 flex flex-wrap gap-2">
           {ALLERGENS.map((a) => (
             <label key={a} className="choice">

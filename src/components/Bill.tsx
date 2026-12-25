@@ -43,7 +43,7 @@ const DIET_NAMES: Record<string, string> = { veg: "Vegetarian", jain: "Jain", eg
 
 /** The rules the server checks for this order. The usual budget is only a reminder, so it has no check mark. */
 export function LimitChips({ limits }: { limits: Limits }) {
-  const rules = [`Diet: ${DIET_NAMES[limits.diet] ?? limits.diet}`, ...limits.blocked_allergens.map((a) => `No ${a.replace("_", " ")}`)];
+  const rules = [`Diet: ${DIET_NAMES[limits.diet] ?? limits.diet}`, ...limits.blocked_allergens.map((a) => `Avoid: ${a.replace("_", " ")}`)];
   if (limits.max_item_price != null) rules.push(`Per dish: up to ${rupees(limits.max_item_price)}`);
   if (limits.max_total != null) rules.push(`Order limit: ${rupees(limits.max_total)}`);
   if (limits.max_eta_minutes != null) rules.push(`Time limit: ${limits.max_eta_minutes} min`);

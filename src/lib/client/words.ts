@@ -30,3 +30,15 @@ export function forUser(warning: string): string {
 export function pickText(dish: { name: string; restaurant?: string }): string {
   return `${dish.name}${dish.restaurant ? ` from ${dish.restaurant}` : ""}, please`;
 }
+
+/**
+ * A dish or an idea is tapped while a message is still being written: the message stays, and the choice becomes its
+ * next sentence. The full stop matters: "no dairy, Egg Curry" would read like a list of things to avoid.
+ */
+export function addToDraft(draft: string, choice: string): string {
+  const kept = draft.trim().replace(/[\s,;:]+$/, "");
+  // The same choice tapped twice is there already. "Mysore Masala Dosa …" ends like "Masala Dosa …", so only whole sentences count.
+  const there = `. ${kept}`.split(choice).slice(0, -1).some((before) => /[.!?।]\s$/.test(before));
+  if (there) return draft;
+  return `${kept}${/[.!?।]$/.test(kept) ? "" : "."} ${choice}`;
+}

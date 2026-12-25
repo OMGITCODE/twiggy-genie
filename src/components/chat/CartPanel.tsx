@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { Bill, Careful, LimitChips, type BillItem, type Limits } from "@/components/Bill";
-import { Icon } from "@/components/icons";
+import { EmptyBowl, Icon } from "@/components/icons";
 import { rupees, statusWords } from "@/lib/client/words";
 
 export type Order = {
@@ -55,7 +55,8 @@ export function CartPanel({ panel, polling }: { panel: Panel | null; polling: bo
           <div className="bill">
             <div>
               {heading}
-              <p className="mt-1">It&apos;s empty. Tell Genie what you feel like eating.</p>
+              <EmptyBowl className="mx-auto mt-3 h-16" />
+              <p className="mt-3 text-center">Nothing here yet. Tell Genie what you feel like eating.</p>
             </div>
           </div>
         ) : (

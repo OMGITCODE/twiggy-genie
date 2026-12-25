@@ -23,7 +23,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
           <nav className="mx-auto flex h-full max-w-6xl items-center px-3 text-[0.95rem] sm:px-6">
             <Link href="/" aria-label="Twiggy Genie, home" className="mr-auto flex items-center gap-2 rounded-lg">
               <Logo />
-              <span className={`text-xl font-bold [font-stretch:88%] ${signedIn ? "hidden sm:inline" : ""}`}>Twiggy Genie</span>
+              <span className={`text-xl font-bold [font-stretch:88%] ${signedIn ? "hidden sm:inline" : "max-[23rem]:hidden"}`}>Twiggy Genie</span>
             </Link>
             <HeaderLinks signedIn={signedIn} />
           </nav>

@@ -5,7 +5,7 @@ import { usePathname } from "next/navigation";
 import { useState } from "react";
 import { accountMessage, accountRequest } from "@/lib/client/account";
 
-const LINK = "rounded-lg px-2 py-2.5 hover:bg-ground sm:px-3";
+const LINK = "rounded-lg px-2 py-2.5 whitespace-nowrap hover:bg-ground sm:px-3";
 
 /** The links on the right of the header. The page you are on is marked. */
 export function HeaderLinks({ signedIn }: { signedIn: boolean }) {

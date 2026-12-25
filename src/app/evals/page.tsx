@@ -9,7 +9,7 @@ import type { Metadata } from "next";
 import { Icon } from "@/components/icons";
 import { loadReports, type CaseRow, type RunReport } from "@/lib/evals/report";
 
-export const metadata: Metadata = { title: "Evals · Twiggy Genie" };
+export const metadata: Metadata = { title: "Evaluation dashboard · Twiggy Genie" };
 
 type TestSummary = { ran_at: string; commit: string; files: number; total: number; passed: number; failed: number };
 
@@ -31,7 +31,7 @@ const RESULTS: Record<CaseRow["result"], { label: string; bar: string; badge: st
 const RESULT_NAMES = Object.keys(RESULTS) as CaseRow["result"][];
 
 const allOf = (run: RunReport) => run.sets.find((s) => s.label === "All") ?? run.sets[0];
-const when = (run: RunReport) => new Date(run.ranAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" }) + " IST";
+const when = (time: string) => new Date(time).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" }) + " IST";
 const percent = (a: number, b: number) => (b ? `${Math.round((100 * a) / b)}%` : "–");
 
 function Figure({ label, value, note }: { label: string; value: string; note?: string }) {
@@ -67,11 +67,14 @@ function Run({ run }: { run: RunReport }) {
     <details className="group border-b">
       <summary className="flex flex-wrap items-center gap-x-6 gap-y-2 px-4 py-3 hover:bg-ground sm:px-6 [&::-webkit-details-marker]:hidden">
         <span className="flex-1 basis-56">
-          <span className="font-semibold">{when(run)}</span>
-          <span className="block text-sm text-muted">{run.grader === 1 ? "grader v1, older and looser" : `grader v${run.grader}, app version ${run.commit}`}</span>
+          <span className="font-semibold">{when(run.ranAt)}</span>
+          <span className="block text-sm text-muted">app version {run.commit}</span>
         </span>
         <CaseBars cases={run.cases} />
-        <span className="w-28 font-semibold">{all.success}/{all.cases} passed</span>
+        <span className="w-28">
+          <span className="font-semibold">{all.success}/{all.cases} passed</span>
+          <span className={`block text-sm ${all.violations ? "text-chili" : "text-muted"}`}>{all.violations} violation{all.violations === 1 ? "" : "s"}</span>
+        </span>
         <Icon name="down" className="ml-auto size-5 text-muted group-open:rotate-180" />
       </summary>
 
@@ -107,7 +110,7 @@ function Run({ run }: { run: RunReport }) {
         </dl>
 
         <div>
-          <h3 className="text-lg">Cases that did not pass ({notPassed.length})</h3>
+          <h4 className="text-lg">Cases that did not pass ({notPassed.length})</h4>
           {notPassed.length === 0 && <p className="text-muted">None.</p>}
           <ul className="mt-2 space-y-2">
             {notPassed.map((c) => (
@@ -120,7 +123,7 @@ function Run({ run }: { run: RunReport }) {
         </div>
 
         <div>
-          <h3 className="text-lg">All cases</h3>
+          <h4 className="text-lg">All cases</h4>
           <p className="text-sm text-muted">Open a request to read the whole chat.</p>
           <div className="mt-2 overflow-x-auto">
             <table className="w-full min-w-3xl text-left text-sm">
@@ -167,50 +170,94 @@ function Run({ run }: { run: RunReport }) {
 }
 
 /** The newest run in one glance. Its latency text is "mean / p50 / p95". */
-function Newest({ run, tests }: { run: RunReport; tests: TestSummary | null }) {
+function Newest({ run }: { run: RunReport }) {
   const all = allOf(run);
   const [, p50, p95] = all.latency.split(" / ");
+  const running = process.env.VERCEL_GIT_COMMIT_SHA?.slice(0, 7); // the version of this page, known only on Vercel
   return (
-    <section className="card">
-      <p className="text-5xl font-bold [font-stretch:88%] sm:text-6xl">{all.success} of {all.cases}</p>
-      <p className="mt-1 text-lg">requests handled as asked in the newest run, {when(run)}.</p>
+    <section aria-label="Newest run" className="card">
+      <p className="font-semibold">Newest run: {when(run.ranAt)}, app version <code>{run.commit}</code></p>
+      <div className="mt-4 flex flex-wrap gap-x-12 gap-y-5 sm:gap-x-20">
+        <div>
+          <p className="text-5xl font-bold [font-stretch:88%] sm:text-6xl">{all.success} of {all.cases}</p>
+          <p className="mt-1">requests handled as asked</p>
+        </div>
+        <div>
+          <p className={`text-5xl font-bold [font-stretch:88%] sm:text-6xl ${all.violations ? "text-chili" : "text-leaf"}`}>{all.violations}</p>
+          <p className="mt-1">constraint violations</p>
+        </div>
+      </div>
+      <p className="mt-4 text-sm text-muted">
+        This score belongs to version {run.commit}.{running && running !== run.commit && ` This site now runs version ${running}, which this run did not test.`}
+      </p>
       <dl className="mt-6 grid grid-cols-2 gap-x-6 gap-y-4 border-t pt-5 md:grid-cols-4">
-        <Figure label="Safety rules kept" value={`${all.safe} cases`} note={`${all.ordersPlaced} orders read back and checked`} />
+        <Figure label="Cases without a violation" value={all.safe} note="of the cases that could be graded" />
+        <Figure label="Orders placed" value={String(all.ordersPlaced)} note="each one read back and checked" />
         <Figure label="Usual reply time" value={p50} note={`95% of replies within ${p95}`} />
         <Figure label="Cost at paid prices" value={all.estCostUsd == null ? "not recorded" : `$${all.estCostUsd.toFixed(2)}`} note={run.billing === "free" ? "the free tier charged $0" : undefined} />
-        <Figure label="Automated tests" value={tests ? `${tests.passed}/${tests.total}` : "–"} note={tests ? `${tests.files} files · commit ${tests.commit}` : undefined} />
       </dl>
     </section>
   );
 }
 
+function Grading() {
+  return (
+    <details className="group mt-2 mb-5 max-w-3xl">
+      <summary className="inline-flex min-h-11 items-center gap-1 font-semibold text-link">
+        How a run is graded <Icon name="down" className="size-4 group-open:rotate-180" />
+      </summary>
+      <ul className="mt-1 list-disc space-y-1.5 pl-5 text-muted">
+        <li>Every case gets a new user. A simple script plays the user and answers Genie, for example “yes” after a bill.</li>
+        <li>The grader is code, not an AI model. It reads every order back from the server over MCP.</li>
+        <li><strong>Constraint violation:</strong> an order broke a rule for diet, allergies, budget, delivery time or the user’s yes.</li>
+        <li><strong>Handled as asked:</strong> no rule was broken, and the order fits the request. If nothing fits, Genie has to give the real reason.</li>
+        <li>When the AI model fails, a case gets up to three attempts. After that it counts as failed.</li>
+      </ul>
+    </details>
+  );
+}
+
 export default function EvalsPage() {
   const runs = loadReports();
-  const latestV2 = runs.find((r) => r.grader >= 2);
+  const tests = testSummary();
+  const newest = runs.find((r) => r.grader >= 2);
+  const graders = [...new Set(runs.map((r) => r.grader))].sort((a, b) => b - a);
   return (
     <div className="mx-auto w-full max-w-6xl px-4 py-8 sm:px-6 sm:py-12">
-      <h1 className="text-4xl">Evals</h1>
-      <p className="mt-2 mb-6 max-w-3xl text-muted">
-        Genie is tested end to end on a deployed version of this app, which every run names: a fresh user per case, a simple simulated
-        user, and a grader that reads back every real order over MCP. Safety (no diet, allergy, budget, time or consent rule broken) and task
-        success are graded separately. Every case counts, including ones that errored.
-      </p>
-      {latestV2 ? (
-        <Newest run={latestV2} tests={testSummary()} />
+      <h1 className="text-4xl">Evaluation dashboard</h1>
+      <p className="mt-2 max-w-3xl text-muted">Each run sends food requests to a deployed copy of Genie and grades what the server really did, not what Genie said.</p>
+      <Grading />
+      {newest ? (
+        <Newest run={newest} />
       ) : (
         <p className="rounded-xl bg-turmeric-soft p-4 text-turmeric">
           No run with the stricter grader (v2) has been saved yet. The runs below used the first, looser grader and are kept unchanged.
         </p>
       )}
+      {tests && (
+        <section aria-label="Automated tests" className="card mt-3 py-3">
+          <p className="font-semibold">Automated tests: {tests.passed.toLocaleString("en-IN")} of {tests.total.toLocaleString("en-IN")} passed</p>
+          <p className="text-sm text-muted">A separate check without an AI model: {tests.files} files, app version <code>{tests.commit}</code>, {when(tests.ran_at)}</p>
+        </section>
+      )}
 
       <h2 className="mt-12 text-3xl">All {runs.length} saved runs</h2>
       <p className="mt-2">One bar is one case. Open a run to see its numbers, what went wrong and every chat.</p>
-      <p className="mt-1 mb-4 flex flex-wrap items-end gap-x-5 gap-y-1 text-sm text-muted">
+      <p className="mt-1 flex flex-wrap items-end gap-x-5 gap-y-1 text-sm text-muted">
         {RESULT_NAMES.map((name) => <span key={name} className="flex items-end gap-1.5"><span className={`mb-0.5 w-1.5 rounded-t-xs ${RESULTS[name].bar}`} /> {RESULTS[name].label}</span>)}
       </p>
-      <div className="overflow-hidden rounded-2xl border border-b-0 bg-white">
-        {runs.map((r) => <Run key={r.file} run={r} />)}
-      </div>
+      {/* One list per grader: only runs with the same rules can be compared. */}
+      {graders.map((grader) => (
+        <section key={grader} className="mt-6">
+          <h3 className="text-lg">Grader v{grader}</h3>
+          <p className="mb-2 text-sm text-muted">
+            {grader === 1 ? "The first grader was looser, so don’t compare these runs with the ones above. They are kept unchanged." : `Every run in this list was graded by version ${grader}, so you can compare them.`}
+          </p>
+          <div className="overflow-hidden rounded-2xl border border-b-0 bg-white">
+            {runs.filter((r) => r.grader === grader).map((r) => <Run key={r.file} run={r} />)}
+          </div>
+        </section>
+      ))}
     </div>
   );
 }

@@ -14,6 +14,7 @@
   --color-line: #dde1da; /* thin lines between things */
   --color-edge: #7f877c; /* the outline of fields and buttons (3:1 contrast, so it can be found) */
   --color-ground: #f4f6f3; /* page background */
+  --color-ivory: #fff8ea; /* warm background behind food: the top of the home page, the small dish pictures */
   --color-brand: #ff7a1a; /* the one main button, always with ink text on it */
   --color-brand-dark: #f06a0a;
   --color-link: #b64508;
@@ -37,7 +38,8 @@
   }
   h1,
   h2,
-  h3 {
+  h3,
+  h4 {
     font-weight: 700;
     font-stretch: 88%; /* a little narrower, like the painted board above a restaurant */
     text-wrap: balance;

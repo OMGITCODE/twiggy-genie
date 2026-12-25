@@ -1,26 +1,17 @@
 "use client";
 
 import { useChat } from "@ai-sdk/react";
-import { DefaultChatTransport, type UIMessage } from "ai";
+import { DefaultChatTransport } from "ai";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { decisionsOf, dishesFrom, groupParts, isDecision, openMenu, toolError, toolOutput, type ToolPart } from "@/lib/client/chat-parts";
 import { trackOrder } from "@/lib/client/live-order";
 import { listen, recognitionCtor, speak, type VoiceLang } from "@/lib/client/voice";
-import { rupees } from "@/lib/client/words";
+import { addToDraft, rupees } from "@/lib/client/words";
 import { FINISH_REPLY } from "@/lib/genie/consent";
 import { CartPanel, isActive, type Panel } from "@/components/chat/CartPanel";
 import { Reply } from "@/components/chat/Reply";
-import {
-  ConfirmCard,
-  DishMenu,
-  HighValueCard,
-  PlacedCard,
-  ToolSteps,
-  dishesFrom,
-  toolError,
-  toolOutput,
-  type ToolPart,
-} from "@/components/chat/ToolViews";
+import { ConfirmCard, DishMenu, HighValueCard, PlacedCard, ToolSteps } from "@/components/chat/ToolViews";
 import { Icon, Logo } from "@/components/icons";
 
 const SUGGESTIONS = [
@@ -30,34 +21,6 @@ const SUGGESTIONS = [
   "Where is my order?",
 ];
 
-/** The tool results the user acts on: a preview, a ₹2,000 check, or a placed order. */
-function isDecisionPart(p: UIMessage["parts"][number]): p is ToolPart {
-  if (p.type !== "dynamic-tool" || p.state !== "output-available") return false;
-  if (p.toolName === "preview_order") return !toolError(p);
-  if (p.toolName === "place_order") return !toolError(p) || toolError(p)?.code === "HIGH_VALUE_CONFIRMATION_REQUIRED";
-  return false;
-}
-
-/** The cards of one reply. If Genie made more than one bill in it, only the last one counts, so only that one is shown. */
-function decisionsOf(tools: ToolPart[]) {
-  const decisions = tools.filter(isDecisionPart);
-  const lastBill = decisions.findLast((p) => p.toolName === "preview_order");
-  return decisions.filter((p) => p.toolName !== "preview_order" || p === lastBill);
-}
-
-/** Genie's reply in reading order. Tool calls that follow each other become one group. */
-function groupParts(parts: UIMessage["parts"]) {
-  const groups: ({ text: string } | { tools: ToolPart[] })[] = [];
-  for (const part of parts) {
-    const last = groups.at(-1);
-    if (part.type === "text" && part.text.trim()) groups.push({ text: part.text });
-    if (part.type !== "dynamic-tool") continue;
-    if (last && "tools" in last) last.tools.push(part);
-    else groups.push({ tools: [part] });
-  }
-  return groups;
-}
-
 export default function ChatPage() {
   const [input, setInput] = useState("");
   const [panel, setPanel] = useState<Panel | null>(null);
@@ -65,7 +28,7 @@ export default function ChatPage() {
   const [panelError, setPanelError] = useState(false);
   const [showPanel, setShowPanel] = useState(false); // phones: the cart opens on tap
   const bottom = useRef<HTMLDivElement>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
 
   const refreshPanel = useCallback(async () => {
     try {
@@ -81,7 +44,7 @@ export default function ChatPage() {
   // ---- voice (browser Web Speech API; see src/lib/client/voice.ts) ----
   const [micSupported, setMicSupported] = useState(false);
   const [listening, setListening] = useState(false);
-  const [voiceNote, setVoiceNote] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null); // the line below the message box
   const [voiceLang, setVoiceLang] = useState<VoiceLang>("en-IN");
   const [readAloud, setReadAloud] = useState(false);
   const stopListening = useRef<(() => void) | null>(null);
@@ -116,19 +79,26 @@ export default function ChatPage() {
     },
   });
 
+  /** Stops the mic and keeps the words that are in the message box already. */
+  const endDictation = () => {
+    stopListening.current?.();
+    stopListening.current = null;
+  };
   const toggleMic = () => {
     if (listening) return stopListening.current?.();
     const Ctor = recognitionCtor(window);
     if (!Ctor) return;
     if (typeof speechSynthesis !== "undefined") speechSynthesis.cancel(); // don't let Genie's voice be heard as yours
-    setVoiceNote(null);
+    setNote(null);
     setListening(true);
+    const typed = input.trim();
     stopListening.current = listen(Ctor, voiceLang, {
       onText: (text, final) => {
-        setInput(text);
-        if (final) setVoiceNote("Check the text, then press Send. Nothing is sent until you do.");
+        if (!stopListening.current) return; // the message was sent or changed since: a late result must not overwrite it
+        setInput(typed ? `${typed} ${text}` : text);
+        if (final) setNote("Check the text, then press Send. Nothing is sent until you do.");
       },
-      onError: (msg) => setVoiceNote(msg),
+      onError: (msg) => setNote(msg),
       onDone: () => {
         setListening(false);
         stopListening.current = null;
@@ -170,33 +140,48 @@ export default function ChatPage() {
   }, [activeId]);
   useEffect(() => {
     // Braces matter: newer browsers make scrollIntoView return a Promise, and an effect may only return a cleanup function.
-    if (messages.length > 0) bottom.current?.scrollIntoView({ behavior: "smooth" });
+    const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (messages.length > 0) bottom.current?.scrollIntoView({ behavior: calm ? "auto" : "smooth" });
   }, [messages, error, activeId]); // also when an error box appears, or the progress of a new order
 
   const busy = status === "streaming" || status === "submitted";
+  const sending = useRef(false); // set at once, so a second tap is ignored even before the page has changed
+  /** Sends one message. It doesn't touch the message box, so a button never throws away what is being written there. */
   const send = (text: string) => {
-    if (!text.trim() || busy) return;
+    if (!text.trim() || busy || sending.current) return false;
     if (error) clearError();
     if (typeof speechSynthesis !== "undefined") speechSynthesis.cancel();
-    setVoiceNote(null);
-    sendMessage({ text });
-    setInput("");
+    setNote(null);
+    sending.current = true;
+    void sendMessage({ text }).finally(() => {
+      sending.current = false;
+    });
+    return true;
+  };
+  /** A tap on a dish or on a first idea. It is sent at once, unless a message is being written: then it is added to that. */
+  const choose = (text: string) => {
+    if (!input.trim()) return void send(text);
+    endDictation();
+    setInput(addToDraft(input, text));
+    setNote("Added to your message. Nothing is sent until you press Send.");
+    inputRef.current?.focus();
   };
   const startEdit = () => {
-    setInput("Change my order: ");
+    if (!input.trim()) setInput("Change my order: ");
     inputRef.current?.focus();
   };
   // Only the newest preview / ₹2,000 check gets live buttons, and only while Genie is waiting for the user.
   const last = messages.at(-1);
-  const latestDecision = last?.role === "assistant" ? last.parts.filter(isDecisionPart).at(-1) : undefined;
+  const latestDecision = last?.role === "assistant" ? last.parts.filter(isDecision).at(-1) : undefined;
   // After a failed reply: what its tools already did is real, so "Try again" must not do it twice.
   const orderPlaced = latestDecision?.toolName === "place_order" && !toolError(latestDecision);
   const toolsRan = last?.role === "assistant" && last.parts.some((p) => p.type === "dynamic-tool" && p.state === "output-available");
   const tryAgain = () => (toolsRan ? send(FINISH_REPLY) : regenerate());
   const latestPreviewId = messages
     .flatMap((m) => m.parts)
-    .filter((p): p is ToolPart => isDecisionPart(p) && p.toolName === "preview_order")
+    .filter((p): p is ToolPart => isDecision(p) && p.toolName === "preview_order")
     .at(-1)?.toolCallId;
+  const menuId = openMenu(messages, status === "ready"); // the only menu that can be tapped
   const itemCount = panel?.cart.items.reduce((n, i) => n + i.quantity, 0) ?? 0;
   const summary = itemCount
     ? `${itemCount} item${itemCount > 1 ? "s" : ""} · ${rupees(panel?.cart.total ?? 0)}`
@@ -238,10 +223,10 @@ export default function ChatPage() {
           {messages.length === 0 && (
             <div className="mx-auto my-auto w-full max-w-2xl px-4 py-6 sm:px-6">
               <h2 className="text-4xl sm:text-5xl">What do you feel like eating?</h2>
-              <p className="mt-3 text-muted">I check every dish against your diet and allergies, and I never order without your yes.</p>
+              <p className="mt-3 text-muted">Genie blocks dishes tagged with your selected allergens. Nothing is ordered without your yes.</p>
               <div className="mt-6 grid gap-2 sm:grid-cols-2">
                 {SUGGESTIONS.map((s) => (
-                  <button key={s} type="button" onClick={() => send(s)} className="btn justify-start py-3 text-left font-normal">{s}</button>
+                  <button key={s} type="button" onClick={() => choose(s)} className="btn justify-start py-3 text-left font-normal">{s}</button>
                 ))}
               </div>
             </div>
@@ -250,33 +235,37 @@ export default function ChatPage() {
             {messages.map((m) => {
               if (m.role === "user") return <p key={m.id} className="bubble">{m.parts.map((p) => (p.type === "text" ? p.text : "")).join("")}</p>;
               return (
-                <div key={m.id} className="max-w-xl space-y-4">
-                  {groupParts(m.parts).map((group, i) => {
-                    if ("text" in group) return <Reply key={i} text={group.text} />;
-                    return (
-                      <div key={i} className="space-y-4">
-                        <ToolSteps parts={group.tools} />
-                        <DishMenu dishes={dishesFrom(group.tools)} onPick={busy ? undefined : send} />
-                        {decisionsOf(group.tools).map((part) => {
-                          const err = toolError(part);
-                          const out = toolOutput(part);
-                          const actions = {
-                            onSend: send,
-                            onEdit: startEdit,
-                            active: part === latestDecision && status === "ready",
-                            replaced: part.toolCallId !== latestPreviewId,
-                          };
-                          if (err) return <HighValueCard key={part.toolCallId} error={err} {...actions} />;
-                          if (part.toolName === "preview_order") return <ConfirmCard key={part.toolCallId} preview={out as never} {...actions} />;
-                          return <PlacedCard key={part.toolCallId} order={out as never} live={panel?.orders.find((o) => o.order_id === out?.order_id)} />;
-                        })}
-                      </div>
-                    );
-                  })}
+                <div key={m.id} className="grid gap-x-3 gap-y-2 sm:grid-cols-[1.75rem_minmax(0,36rem)]">
+                  <p className="flex items-center gap-2 self-start text-sm font-semibold text-muted"><Logo className="size-7" /> <span className="sm:sr-only">Genie</span></p>
+                  <div className="min-w-0 space-y-4">
+                    {groupParts(m.parts).map((group, i) => {
+                      if ("text" in group) return <Reply key={i} text={group.text} />;
+                      const open = group.tools.some((p) => p.toolCallId === menuId);
+                      return (
+                        <div key={i} className="space-y-4">
+                          <ToolSteps parts={group.tools} />
+                          <DishMenu dishes={dishesFrom(group.tools)} onPick={open ? choose : undefined} writing={busy && m === last} />
+                          {decisionsOf(group.tools).map((part) => {
+                            const err = toolError(part);
+                            const out = toolOutput(part);
+                            const actions = {
+                              onSend: send,
+                              onEdit: startEdit,
+                              active: part === latestDecision && status === "ready",
+                              replaced: part.toolCallId !== latestPreviewId,
+                            };
+                            if (err) return <HighValueCard key={part.toolCallId} error={err} {...actions} />;
+                            if (part.toolName === "preview_order") return <ConfirmCard key={part.toolCallId} preview={out as never} {...actions} />;
+                            return <PlacedCard key={part.toolCallId} order={out as never} live={panel?.orders.find((o) => o.order_id === out?.order_id)} />;
+                          })}
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               );
             })}
-            {thinking && <p className="flex items-center gap-2 text-muted"><Logo className="size-6 animate-pulse" /> Genie is thinking…</p>}
+            {thinking && <p className="flex items-center gap-3 text-muted"><Logo className="size-7 motion-safe:animate-pulse" /> Genie is thinking…</p>}
             {error && (
               <div role="alert" className="rounded-2xl border border-chili bg-chili-soft p-4 text-chili">
                 <p>
@@ -295,30 +284,40 @@ export default function ChatPage() {
 
         <div className="mx-auto w-full max-w-3xl px-3 pb-3 sm:px-6">
           <form
-            className="flex items-center gap-1.5 rounded-2xl border border-edge bg-white p-1.5 pl-4 has-[input:focus-visible]:outline-2 has-[input:focus-visible]:outline-link"
+            className="flex items-end gap-1.5 rounded-2xl border border-edge bg-white p-1.5 pl-4 has-[textarea:focus-visible]:outline-2 has-[textarea:focus-visible]:outline-link"
             onSubmit={(e) => {
               e.preventDefault();
-              send(input);
+              if (!send(input)) return;
+              endDictation();
+              setInput("");
             }}
           >
-            <input
+            {/* It grows with the text, so a message with a dish added to it can be read as a whole. Enter sends. */}
+            <textarea
               ref={inputRef}
-              className="min-w-0 flex-1 self-stretch text-base outline-none"
+              rows={1}
+              enterKeyHint="send"
+              className="field-sizing-content max-h-32 min-w-0 flex-1 resize-none self-center py-2 text-base outline-none"
               value={input}
               onChange={(e) => setInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
+                e.preventDefault();
+                e.currentTarget.form?.requestSubmit();
+              }}
               placeholder={listening ? "Listening…" : "A vegetarian dinner under ₹350"}
               aria-label="Message to Genie"
             />
             {micSupported && (
               <button type="button" onClick={toggleMic} aria-pressed={listening} aria-label={listening ? "Stop listening" : "Speak your order"} title={listening ? "Stop listening" : "Speak your order"}
-                className={`grid size-11 shrink-0 place-items-center rounded-xl ${listening ? "animate-pulse bg-chili-soft text-chili" : "text-muted hover:bg-ground"}`}>
+                className={`grid size-11 shrink-0 place-items-center rounded-xl ${listening ? "bg-chili-soft motion-safe:animate-pulse text-chili" : "text-muted hover:bg-ground"}`}>
                 <Icon name={listening ? "stop" : "mic"} className="size-5" />
               </button>
             )}
             <button className="btn btn-main" disabled={busy}>Send</button>
           </form>
           <div className="mt-2 flex flex-wrap items-center gap-x-5 gap-y-1 px-1 text-sm text-muted">
-            {voiceNote && <p role="status" className="w-full text-link">{voiceNote}</p>}
+            {note && <p role="status" className="w-full text-link">{note}</p>}
             {micSupported && (
               <label className="flex items-center gap-1.5">
                 Voice language
